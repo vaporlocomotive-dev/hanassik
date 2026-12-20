@@ -23,7 +23,18 @@ class _TroubleshootingSectionState extends State<TroubleshootingSection> {
   TroubleshootingStage _stage = TroubleshootingStage.symptom;
   bool _editing = false;
   bool _saving = false;
+  int _saveGeneration = 0;
   String? _error;
+
+  @override
+  void didUpdateWidget(TroubleshootingSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.run.id != widget.run.id) {
+      _saveGeneration++;
+      _saving = false;
+      _closeEditor();
+    }
+  }
 
   @override
   void dispose() {
@@ -132,7 +143,13 @@ class _TroubleshootingSectionState extends State<TroubleshootingSection> {
                   child: _saving
                       ? Semantics(
                           label: '기록 저장 중',
-                          child: const CupertinoActivityIndicator(),
+                          child: CupertinoActivityIndicator(
+                            color: CupertinoDynamicColor.resolve(
+                              CupertinoTheme.of(context)
+                                  .primaryContrastingColor,
+                              context,
+                            ),
+                          ),
                         )
                       : const Text('기록 저장'),
                 ),
@@ -168,26 +185,25 @@ class _TroubleshootingSectionState extends State<TroubleshootingSection> {
   Future<void> _save() async {
     if (_saving) return;
 
-    final text = _textController.text.trim();
-    if (text.isEmpty) {
-      setState(() => _error = '기록 내용을 입력하세요.');
-      return;
-    }
-    if (text.length > HanassikStore.maxTroubleshootingTextLength) {
-      setState(() {
-        _error =
-            '기록은 ${HanassikStore.maxTroubleshootingTextLength}자까지 입력할 수 있습니다.';
-      });
+    final normalized = HanassikStore.trySanitizeText(
+      _textController.text,
+      maxLength: HanassikStore.maxTroubleshootingTextLength,
+      allowNewlines: true,
+    );
+    if (normalized == null || normalized.isEmpty) {
+      setState(() => _error = '장애 기록은 1~600자로 입력하세요.');
       return;
     }
 
+    final generation = ++_saveGeneration;
+    final runId = widget.run.id;
     setState(() {
       _saving = true;
       _error = null;
     });
     String? errorMessage;
     try {
-      await widget.onAdd(_stage, text);
+      await widget.onAdd(_stage, normalized);
     } on OperationsException catch (error) {
       errorMessage = error.message;
     } on HanassikCapacityException catch (error) {
@@ -195,7 +211,9 @@ class _TroubleshootingSectionState extends State<TroubleshootingSection> {
     } on Object {
       errorMessage = '기록을 저장하지 못했습니다.';
     }
-    if (!mounted) return;
+    if (!mounted || generation != _saveGeneration || widget.run.id != runId) {
+      return;
+    }
 
     setState(() {
       _saving = false;

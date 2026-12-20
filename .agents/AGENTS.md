@@ -102,6 +102,7 @@ structure, commands, or product constraints change.
       (checked via `remainingRunsPayloadBytes` so partial batches accept files
       that fit rather than atomically rejecting all)
     - JSON parser/scan caps: `maxStorageJsonDepth = 16`,
+      `maxBackupJsonTokens = 200000`, `maxStorageJsonTokens = 250000`,
       `maxJsonObjectFields = 32`, `maxDecodedListItems = 500`,
       `maxRawStepsPerEntry = 100`, `maxRawAttachmentsPerEntry = 50`
   - The UI uses `file_picker` (`^13.6.3`) static APIs with bounded stream
@@ -188,6 +189,9 @@ structure, commands, or product constraints change.
   and `package:flutter/cupertino.dart` / `GlobalCupertinoLocalizations` /
   `GlobalMaterialLocalizations` so both local Flutter 3.41.9 and CI Flutter
   3.50.3 analyze cleanly.
+- Keep `cupertino_icons` on `^1.0.8` (ignoring semver-major `2.x` in
+  `.github/dependabot.yml`) while local Flutter `3.41.9` compatibility is
+  maintained.
 - Toolchain pinned in `mise.toml`: Flutter `3.50.3`, Java `17`, Gradle `9.9.4`.
 
 ## Commands
@@ -278,7 +282,9 @@ flutter test
 - Current runtime dependencies are:
   - Flutter SDK
   - `flutter_localizations` from the Flutter SDK
-  - `cupertino_icons`
+  - `cupertino_icons` (`^1.0.8`; `2.x` semver-major updates are ignored in
+    `.github/dependabot.yml` while local Flutter `3.41.9` compatibility is
+    maintained)
   - `shared_preferences` (`^2.5.6`)
   - `file_picker` (`^13.6.3`)
 - New dependencies must be justified by a real product need and should fit the

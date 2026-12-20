@@ -2717,6 +2717,330 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     }
   });
+
+  testWidgets(
+      'template and run sheets reject surrogate pairs exceeding UTF-16 limit instead of silently truncating',
+      (tester) async {
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+
+    // 78 ASCII chars + 2 emojis = 80 grapheme clusters (passes maxLength: 80
+    // input formatter), but 82 UTF-16 code units (> maxTitleLength: 80).
+    final overTitle = '${'a' * 78}😀😀';
+    expect(overTitle.length, HanassikStore.maxTitleLength + 2);
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: CupertinoPageScaffold(
+          child: AddTemplateSheet(store: store),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const Key('template_title_field')),
+      overTitle,
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('template_step_field_0')),
+      '단계 1',
+    );
+    await tester.pumpAndSettle();
+
+    final countBefore = store.templates.length;
+    await _tapVisible(tester, find.byKey(const Key('save_template_button')));
+
+    expect(
+      find.text('템플릿 이름은 ${HanassikStore.maxTitleLength}자까지 입력할 수 있습니다.'),
+      findsOneWidget,
+    );
+    expect(store.templates.length, countBefore);
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: CupertinoPageScaffold(
+          child: StartRunSheet(
+            store: store,
+            template: store.templates.first,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await _enterRunField(tester, 'run_title_field', overTitle);
+    await _tapVisible(tester, find.byKey(const Key('save_run_details_button')));
+
+    expect(
+      find.text('업무 제목은 ${HanassikStore.maxTitleLength}자까지 입력할 수 있습니다.'),
+      findsOneWidget,
+    );
+    expect(store.runs, isEmpty);
+  });
+
+  testWidgets(
+      'run_note_field accepts 1000-char CRLF note and rejects 1001 sanitized chars',
+      (tester) async {
+    tester.view.physicalSize = const Size(1000, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: Builder(
+          builder: (context) => CupertinoPageScaffold(
+            child: Center(
+              child: CupertinoButton(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    CupertinoPageRoute<void>(
+                      builder: (_) => CupertinoPageScaffold(
+                        child: StartRunSheet(
+                          store: store,
+                          template: store.templates.first,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('시트 열기'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('시트 열기'));
+    await tester.pumpAndSettle();
+
+    final noteFinder = find.byKey(const Key('run_note_field'));
+    final saveButton = find.byKey(const Key('save_run_details_button'));
+
+    // 1000 grapheme clusters (passes maxLength: 1000), 1001 UTF-16 code units.
+    final overSurrogateNote = '${'a' * (HanassikStore.maxRunNoteLength - 1)}😀';
+    expect(overSurrogateNote.length, HanassikStore.maxRunNoteLength + 1);
+    await _enterRunField(tester, 'run_note_field', overSurrogateNote);
+    await _tapVisible(tester, saveButton);
+
+    expect(
+      find.text('메모는 ${HanassikStore.maxRunNoteLength}자까지 입력할 수 있습니다.'),
+      findsOneWidget,
+    );
+    expect(store.runs, isEmpty);
+
+    // 1001 sanitized ASCII chars via controller bypasses input formatter.
+    final overAsciiNote = 'a' * (HanassikStore.maxRunNoteLength + 1);
+    tester.widget<CupertinoTextFormFieldRow>(noteFinder).controller!.text =
+        overAsciiNote;
+    await tester.pumpAndSettle();
+    await _tapVisible(tester, saveButton);
+
+    expect(
+      find.text('메모는 ${HanassikStore.maxRunNoteLength}자까지 입력할 수 있습니다.'),
+      findsOneWidget,
+    );
+    expect(store.runs, isEmpty);
+
+    // 998 'a' + '\r\n' + 'b' = 1001 raw UTF-16 code units, 1000 grapheme
+    // clusters, and 1000 sanitized chars after '\r\n' -> '\n' normalization.
+    final crlfNote = '${'a' * (HanassikStore.maxRunNoteLength - 2)}\r\nb';
+    final expectedNote = '${'a' * (HanassikStore.maxRunNoteLength - 2)}\nb';
+    expect(crlfNote.length, HanassikStore.maxRunNoteLength + 1);
+    expect(expectedNote.length, HanassikStore.maxRunNoteLength);
+
+    await _enterRunField(tester, 'run_note_field', crlfNote);
+    expect(
+      tester.widget<CupertinoTextFormFieldRow>(noteFinder).controller!.text,
+      crlfNote,
+    );
+    await _tapVisible(tester, saveButton);
+
+    expect(
+      find.text('메모는 ${HanassikStore.maxRunNoteLength}자까지 입력할 수 있습니다.'),
+      findsNothing,
+    );
+    expect(store.runs, hasLength(1));
+    expect(store.runs.single.note, expectedNote);
+    expect(store.runs.single.note.length, HanassikStore.maxRunNoteLength);
+  });
+
+  testWidgets(
+      'disables run details fields and ignores priority changes while save is pending',
+      (tester) async {
+    tester.view.physicalSize = const Size(1000, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final prefs = _ControlledSharedPreferences();
+    final store = HanassikStore(prefs);
+    addTearDown(store.dispose);
+    await store.addTemplate('기본 템플릿', ['단계 1']);
+
+    await tester.pumpWidget(wrapHome(store));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('템플릿'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('이 템플릿으로 시작').first);
+    await tester.pumpAndSettle();
+
+    final pendingWrite = Completer<bool>();
+    prefs.writeCompleter = pendingWrite;
+
+    await _tapVisibleNoSettle(
+      tester,
+      find.byKey(const Key('save_run_details_button')),
+    );
+
+    for (final key in const [
+      'run_title_field',
+      'run_ticket_field',
+      'run_requester_field',
+      'run_asset_field',
+      'run_note_field',
+    ]) {
+      expect(
+        tester
+            .widget<CupertinoTextField>(
+              find.descendant(
+                of: find.byKey(Key(key)),
+                matching: find.byType(CupertinoTextField),
+              ),
+            )
+            .enabled,
+        isFalse,
+      );
+    }
+    expect(
+      tester
+          .widget<CupertinoButton>(
+            find.byKey(const Key('save_run_details_button')),
+          )
+          .onPressed,
+      isNull,
+    );
+
+    final priorityFinder = find.byKey(const Key('run_priority_control'));
+    expect(
+      tester
+          .widget<CupertinoSlidingSegmentedControl<RunPriority>>(priorityFinder)
+          .groupValue,
+      RunPriority.normal,
+    );
+    await tester.tap(
+      find.descendant(
+        of: priorityFinder,
+        matching: find.text(RunPriority.urgent.label),
+      ),
+    );
+    await tester.pump();
+    expect(
+      tester
+          .widget<CupertinoSlidingSegmentedControl<RunPriority>>(priorityFinder)
+          .groupValue,
+      RunPriority.normal,
+    );
+
+    pendingWrite.complete(true);
+    await tester.pumpAndSettle();
+
+    expect(store.runs, hasLength(1));
+    expect(store.runs.single.priority, RunPriority.normal);
+  });
+
+  testWidgets(
+      'disables template title and step fields while template save is pending',
+      (tester) async {
+    tester.view.physicalSize = const Size(1000, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final prefs = _ControlledSharedPreferences();
+    final store = HanassikStore(prefs);
+    addTearDown(store.dispose);
+
+    await tester.pumpWidget(wrapHome(store));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('create_template_button')));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const Key('template_title_field')),
+      '지연 저장 템플릿',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('template_step_field_0')),
+      '단계 1',
+    );
+    await tester.pumpAndSettle();
+
+    final pendingWrite = Completer<bool>();
+    prefs.writeCompleter = pendingWrite;
+
+    await _tapVisibleNoSettle(
+      tester,
+      find.byKey(const Key('save_template_button')),
+    );
+
+    expect(
+      tester
+          .widget<CupertinoTextField>(
+            find.descendant(
+              of: find.byKey(const Key('template_title_field')),
+              matching: find.byType(CupertinoTextField),
+            ),
+          )
+          .enabled,
+      isFalse,
+    );
+    for (var i = 0; i < 3; i++) {
+      expect(
+        tester
+            .widget<CupertinoTextField>(
+              find.descendant(
+                of: find.byKey(ValueKey('template_step_field_$i')),
+                matching: find.byType(CupertinoTextField),
+              ),
+            )
+            .enabled,
+        isFalse,
+      );
+    }
+    expect(
+      tester
+          .widget<CupertinoButton>(
+            find.byKey(const Key('add_template_step_button')),
+          )
+          .onPressed,
+      isNull,
+    );
+    expect(
+      tester
+          .widget<CupertinoButton>(
+            find.byKey(const Key('save_template_button')),
+          )
+          .onPressed,
+      isNull,
+    );
+
+    pendingWrite.complete(true);
+    await tester.pumpAndSettle();
+
+    expect(
+      store.templates.any((template) => template.title == '지연 저장 템플릿'),
+      isTrue,
+    );
+  });
 }
 
 Future<void> _enterRunField(
