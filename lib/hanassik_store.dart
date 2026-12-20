@@ -5,7 +5,11 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'helpdesk_templates.dart';
 import 'models.dart';
+import 'operations_models.dart';
+
+part 'operations_store.dart';
 
 class ImageHeaderInspection {
   const ImageHeaderInspection._({
@@ -17,6 +21,7 @@ class ImageHeaderInspection {
     this.frameCount = 0,
     this.durationMs = 0,
     this.totalPixels = 0,
+    this.swapsDisplayDimensions = false,
   });
 
   const ImageHeaderInspection.notImage()
@@ -32,6 +37,7 @@ class ImageHeaderInspection {
     int frameCount = 1,
     int durationMs = 0,
     int? totalPixels,
+    bool swapsDisplayDimensions = false,
   }) : this._(
           isRecognizedImage: true,
           isValid: true,
@@ -41,6 +47,7 @@ class ImageHeaderInspection {
           frameCount: frameCount,
           durationMs: durationMs,
           totalPixels: totalPixels ?? width * height,
+          swapsDisplayDimensions: swapsDisplayDimensions,
         );
 
   final bool isRecognizedImage;
@@ -51,18 +58,26 @@ class ImageHeaderInspection {
   final int frameCount;
   final int durationMs;
   final int totalPixels;
+  final bool swapsDisplayDimensions;
 
   int get pixelCount => width * height;
+  int get displayWidth => swapsDisplayDimensions ? height : width;
+  int get displayHeight => swapsDisplayDimensions ? width : height;
 }
 
 class HanassikStore extends ChangeNotifier {
   static const _templatesKey = 'hanassik.templates';
   static const _runsKey = 'hanassik.runs';
   static const _hasSeededDefaultsKey = 'hanassik.hasSeededDefaults';
+  static const _operationsKey = 'hanassik.operations';
+  static const _backupVersion = 2;
 
   static const maxTitleLength = 80;
   static const maxStepLength = 160;
   static const maxRunNoteLength = 1000;
+  static const maxTicketIdLength = 40;
+  static const maxRequesterLength = 80;
+  static const maxAssetLength = 80;
   static const maxAttachmentNameLength = 120;
   static const maxMimeTypeLength = 128;
   static const maxIdLength = 128;
@@ -71,8 +86,9 @@ class HanassikStore extends ChangeNotifier {
   static const maxAttachmentsPerRun = 5;
   static const maxAttachmentBytes = 2 * 1024 * 1024;
   static const maxAttachmentEncodedLength = 4 * ((maxAttachmentBytes + 2) ~/ 3);
+  static const maxTotalAttachmentBytes = 20 * 1024 * 1024;
   static const maxTotalAttachmentEncodedBytes =
-      4 * ((20 * 1024 * 1024 + 2) ~/ 3);
+      4 * ((maxTotalAttachmentBytes + 2) ~/ 3);
   static const maxImageDimension = 4096;
   static const maxImagePixels = 16000000;
   static const maxImagePixelsPerRun = 32000000;
@@ -83,11 +99,27 @@ class HanassikStore extends ChangeNotifier {
   static const maxPreviewHeight = 258;
   static const maxSavedTemplates = 100;
   static const maxSavedRuns = 100;
+  static const maxStaffCodeLength = 40;
+  static const maxStaffNameLength = 80;
+  static const maxStaffTeamLength = 80;
+  static const maxAssetTagLength = 80;
+  static const maxAssetRecordNameLength = 80;
+  static const maxAssetSerialLength = 80;
+  static const maxOperationsNoteLength = 600;
+  static const maxSavedStaff = 500;
+  static const maxSavedAssets = 500;
+  static const maxAssetEvents = 6000;
+  static const maxTroubleshootingTextLength = 600;
+  static const maxTroubleshootingEntries = 30;
+  static const _maxReferenceLength = 128;
+  static const maxBackupBytes = 64 * 1024 * 1024;
   static const maxStorageJsonDepth = 16;
   static const maxTemplatesStorageLength = 4 * 1024 * 1024;
   static const maxRunsStorageLength = 48 * 1024 * 1024;
+  static const maxOperationsStorageLength = 8 * 1024 * 1024;
   static const maxTemplatesWriteBytes = 2 * 1024 * 1024;
   static const maxRunsWriteBytes = 32 * 1024 * 1024;
+  static const maxOperationsWriteBytes = 4 * 1024 * 1024;
   static const maxWebTotalStorageBytes = 4 * 1024 * 1024;
   static const maxNativeTotalStorageBytes = 34 * 1024 * 1024;
   static const maxJsonObjectFields = 32;
@@ -99,15 +131,30 @@ class HanassikStore extends ChangeNotifier {
     'text/plain',
     'text/csv',
   };
+  static const _backupKeys = <String>{
+    'format',
+    'version',
+    'templates',
+    'runs',
+    'operations',
+  };
   static const _templateKeys = <String>{'id', 'title', 'steps'};
   static const _runKeys = <String>{
     'id',
     'title',
     'templateTitle',
     'note',
+    'ticketId',
+    'requester',
+    'asset',
+    'staffId',
+    'assetId',
+    'priority',
+    'isWaiting',
     'steps',
     'checked',
     'attachments',
+    'troubleshooting',
     'startedAt',
     'endedAt',
   };
@@ -117,10 +164,19 @@ class HanassikStore extends ChangeNotifier {
     'dataBase64',
     'mimeType',
   };
+  static const _troubleshootingKeys = <String>{
+    'id',
+    'stage',
+    'text',
+    'at',
+  };
 
   static final RegExp _dotOnlyName = RegExp(r'^\.+$');
 
-  static int encodedBase64Length(int byteLength) => 4 * ((byteLength + 2) ~/ 3);
+  static int encodedBase64Length(int byteLength) =>
+      byteLength <= 0 ? 0 : 4 * ((byteLength + 2) ~/ 3);
+
+  static String createAttachmentId() => _newId();
 
   HanassikStore(
     this._preferences, {
@@ -130,10 +186,11 @@ class HanassikStore extends ChangeNotifier {
 
   final SharedPreferences _preferences;
   final int maxTotalStorageBytes;
+  Future<void> _pendingWrite = Future<void>.value();
+  _OperationsData _operations = const _OperationsData();
   final List<WorkTemplate> templates = [];
   final List<WorkRun> runs = [];
   bool recoveredFromStorage = false;
-  Future<void> _writeChain = Future<void>.value();
 
   static int _resolveMaxTotalStorageBytes(int? override) {
     const platformDefault =
@@ -144,7 +201,43 @@ class HanassikStore extends ChangeNotifier {
     return override < platformDefault ? override : platformDefault;
   }
 
-  int get totalAttachmentEncodedBytes => runs.fold<int>(
+  bool get hasMissingHelpdeskTemplates => helpdeskTemplates.any(
+        (preset) => templates.every((template) => template.id != preset.id),
+      );
+
+  int get totalAttachmentEncodedBytes => _totalAttachmentEncodedBytesFor(runs);
+
+  int get remainingAttachmentEncodedBytes {
+    final remaining =
+        maxTotalAttachmentEncodedBytes - totalAttachmentEncodedBytes;
+    return remaining > 0 ? remaining : 0;
+  }
+
+  int get remainingRunsPayloadBytes {
+    final templatesRaw = _readStringPreference(_templatesKey).value;
+    final templatesBytes = templatesRaw != null
+        ? utf8ByteLength(templatesRaw)
+        : (templates.isEmpty ? 0 : utf8ByteLength(_encodeTemplates(templates)));
+    final operationsRaw = _readStringPreference(_operationsKey).value;
+    final operationsBytes = operationsRaw != null
+        ? utf8ByteLength(operationsRaw)
+        : (_operations.isEmpty
+            ? 0
+            : utf8ByteLength(jsonEncode(_operations.toJson())));
+    final runsRaw = _readStringPreference(_runsKey).value;
+    final runsBytes = runsRaw != null
+        ? utf8ByteLength(runsRaw)
+        : utf8ByteLength(_encodeRuns(runs));
+    final allowedRunsBytes = min(
+      maxRunsWriteBytes,
+      max(0, maxTotalStorageBytes - templatesBytes - operationsBytes),
+    );
+    final remaining = allowedRunsBytes - runsBytes;
+    return remaining > 0 ? remaining : 0;
+  }
+
+  static int _totalAttachmentEncodedBytesFor(List<WorkRun> runs) =>
+      runs.fold<int>(
         0,
         (total, run) =>
             total +
@@ -153,12 +246,6 @@ class HanassikStore extends ChangeNotifier {
               (sum, attachment) => sum + attachment.dataBase64.length,
             ),
       );
-
-  int get remainingAttachmentEncodedBytes {
-    final remaining =
-        maxTotalAttachmentEncodedBytes - totalAttachmentEncodedBytes;
-    return remaining > 0 ? remaining : 0;
-  }
 
   static Future<HanassikStore> load({int? maxTotalStorageBytes}) async {
     final preferences = await SharedPreferences.getInstance();
@@ -172,74 +259,109 @@ class HanassikStore extends ChangeNotifier {
     final hasStoredTemplates = preferences.containsKey(_templatesKey);
     final shouldSeedDefault = !hasSeededDefaults && !hasStoredTemplates;
 
-    final recoveredTemplates = store._loadTemplates();
-    WorkTemplate? defaultTemplate;
+    final operationsRaw = store._readStringPreference(_operationsKey).value;
+    final operationsRawBytes =
+        operationsRaw == null ? 0 : utf8ByteLength(operationsRaw);
+    final recoveredOperations = store._loadOperations();
+    final operationsEncoded =
+        recoveredOperations ? jsonEncode(store._operations.toJson()) : null;
+    final operationsOnDiskBytes = recoveredOperations
+        ? utf8ByteLength(operationsEncoded!)
+        : operationsRawBytes;
+
+    final templatesRaw = store._readStringPreference(_templatesKey).value;
+    final templatesRawBytes =
+        templatesRaw == null ? 0 : utf8ByteLength(templatesRaw);
+    final recoveredTemplates =
+        store._loadTemplates(reservedBytes: operationsOnDiskBytes);
+
+    var seededDefaultTemplates = false;
     if (shouldSeedDefault) {
-      final candidate = WorkTemplate(
-        id: _newId(),
-        title: '신규 고객 온보딩',
-        steps: const [
-          '고객 요청 내용 확인',
-          '필요 자료 체크',
-          '담당자 배정',
-          '진행 상태 공유',
-          '완료 후 결과 기록',
-        ],
+      final maxSeedBytes = min(
+        maxTemplatesWriteBytes,
+        max(0, store.maxTotalStorageBytes - operationsOnDiskBytes - 2),
       );
-      final candidateEncoded = _encodeTemplates([candidate]);
-      if (_fitsSingleKeyWriteLimit(
-        candidateEncoded,
-        maxChars: maxTemplatesStorageLength,
-        maxBytes: min(
-          maxTemplatesWriteBytes,
-          max(0, store.maxTotalStorageBytes - 2),
-        ),
-      )) {
-        defaultTemplate = candidate;
-        store.templates.add(candidate);
+      final seeded = <WorkTemplate>[];
+      for (final preset in helpdeskTemplates) {
+        final candidate = [...seeded, preset];
+        final encoded = _encodeTemplates(candidate);
+        if (!_fitsSingleKeyWriteLimit(
+          encoded,
+          maxChars: maxTemplatesStorageLength,
+          maxBytes: maxSeedBytes,
+        )) {
+          break;
+        }
+        seeded.add(preset);
+      }
+      if (seeded.isNotEmpty) {
+        store.templates.addAll(seeded);
+        seededDefaultTemplates = true;
       }
     }
 
-    final templatesNeedsWrite = recoveredTemplates || defaultTemplate != null;
+    final templatesNeedsWrite = recoveredTemplates || seededDefaultTemplates;
     final templatesEncoded = _encodeTemplates(store.templates);
-    final templatesRaw = store._readStringPreference(_templatesKey).value;
-    final templatesOnDiskBytes = templatesNeedsWrite
-        ? utf8ByteLength(templatesEncoded)
-        : (templatesRaw == null ? 0 : utf8ByteLength(templatesRaw));
+    final templatesEncodedBytes = utf8ByteLength(templatesEncoded);
+    final templatesOnDiskBytes =
+        templatesNeedsWrite ? templatesEncodedBytes : templatesRawBytes;
 
-    final recoveredRuns = store._loadRuns(reservedBytes: templatesOnDiskBytes);
-    store.recoveredFromStorage =
-        recoveredTemplates || recoveredRuns || recoveredSeededFlag;
+    final runsRaw = store._readStringPreference(_runsKey).value;
+    final runsRawBytes = runsRaw == null ? 0 : utf8ByteLength(runsRaw);
+    final recoveredRunData = store._loadRuns(
+      reservedBytes: operationsOnDiskBytes + templatesOnDiskBytes,
+    );
+    final recoveredLinks = store._repairWorkLinks();
+    final recoveredRuns = recoveredRunData || recoveredLinks;
 
-    if (templatesNeedsWrite && recoveredRuns) {
+    store.recoveredFromStorage = recoveredOperations ||
+        recoveredTemplates ||
+        recoveredRuns ||
+        recoveredSeededFlag;
+
+    final pendingWrites = <_PendingRecoveryWrite>[];
+    if (recoveredOperations && operationsEncoded != null) {
+      pendingWrites.add(
+        _PendingRecoveryWrite(
+          delta: operationsOnDiskBytes - operationsRawBytes,
+          write: () => store._saveOperationsEncoded(
+            store._operations,
+            operationsEncoded,
+            allowShrinkOverBudget: true,
+          ),
+        ),
+      );
+    }
+    if (templatesNeedsWrite) {
+      pendingWrites.add(
+        _PendingRecoveryWrite(
+          delta: templatesEncodedBytes - templatesRawBytes,
+          write: () => store._saveTemplates(
+            store.templates,
+            allowShrinkOverBudget: recoveredTemplates,
+          ),
+        ),
+      );
+    }
+    if (recoveredRuns) {
       final runsEncoded = _encodeRuns(store.runs);
       final runsEncodedBytes = utf8ByteLength(runsEncoded);
-      final runsRaw = store._readStringPreference(_runsKey).value;
-      final runsRawBytes = runsRaw == null ? 0 : utf8ByteLength(runsRaw);
-      final templatesRawBytes =
-          templatesRaw == null ? 0 : utf8ByteLength(templatesRaw);
-      final writeRunsFirst = runsEncodedBytes < runsRawBytes ||
-          runsEncodedBytes + templatesRawBytes <= store.maxTotalStorageBytes;
-      if (writeRunsFirst) {
-        await store._saveEncodedRuns(runsEncoded, allowShrinkOverBudget: true);
-        await store._saveTemplates(
-          store.templates,
-          allowShrinkOverBudget: true,
-        );
-      } else {
-        await store._saveTemplates(
-          store.templates,
-          allowShrinkOverBudget: true,
-        );
-        await store._saveEncodedRuns(runsEncoded, allowShrinkOverBudget: true);
-      }
-    } else if (templatesNeedsWrite) {
-      await store._saveTemplates(
-        store.templates,
-        allowShrinkOverBudget: recoveredTemplates,
+      pendingWrites.add(
+        _PendingRecoveryWrite(
+          delta: runsEncodedBytes - runsRawBytes,
+          write: () => store._saveEncodedRuns(
+            runsEncoded,
+            allowShrinkOverBudget: true,
+          ),
+        ),
       );
-    } else if (recoveredRuns) {
-      await store._saveRuns(store.runs, allowShrinkOverBudget: true);
+    }
+
+    // Write shrinking keys before growing keys so total stored bytes never
+    // transiently exceed maxTotalStorageBytes during recovery.
+    pendingWrites.sort((a, b) => a.delta.compareTo(b.delta));
+    for (final entry in pendingWrites) {
+      await entry.write();
     }
 
     if (!hasSeededDefaults || recoveredSeededFlag) {
@@ -251,326 +373,726 @@ class HanassikStore extends ChangeNotifier {
     return store;
   }
 
-  Future<bool> addTemplate(String title, List<String> steps) {
-    return _serialized(() async {
-      final existingIds = {for (final item in templates) item.id};
-      final template = _buildTemplate(
-        title: title,
-        steps: steps,
-        id: _uniqueNewId(existingIds),
+  void _notifyOperationsChanged() => notifyListeners();
+
+  SupportStaff? staffById(String? id) =>
+      _operations.staff.where((person) => person.id == id).firstOrNull;
+
+  AssetRecord? assetById(String? id) =>
+      _operations.assets.where((asset) => asset.id == id).firstOrNull;
+
+  bool _repairWorkLinks() {
+    var recovered = false;
+    for (var index = 0; index < runs.length; index++) {
+      final run = runs[index];
+      final clearStaff = run.staffId != null && staffById(run.staffId) == null;
+      final clearAsset = run.assetId != null && assetById(run.assetId) == null;
+      if (clearStaff || clearAsset) {
+        runs[index] = run.copyWith(
+          clearStaffLink: clearStaff,
+          clearAssetLink: clearAsset,
+        );
+        recovered = true;
+      }
+    }
+    return recovered;
+  }
+
+  Future<int> addHelpdeskTemplates() => _mutate(() async {
+        final existingIds = templates.map((template) => template.id).toSet();
+        final additions = helpdeskTemplates
+            .where((preset) => !existingIds.contains(preset.id))
+            .toList();
+        if (additions.isEmpty) return 0;
+
+        final nextTemplates = [...templates, ...additions];
+        _checkBackupCapacity(nextTemplates.length, runs.length);
+        await _saveTemplates(nextTemplates);
+        templates.addAll(additions);
+        notifyListeners();
+        return additions.length;
+      });
+
+  Uint8List exportBackup() {
+    final bytes = JsonUtf8Encoder().convert({
+      'format': 'hanassik',
+      'version': _backupVersion,
+      'templates': templates.map((template) => template.toJson()).toList(),
+      'runs': runs.map((run) => run.toJson()).toList(),
+      'operations': _operations.toJson(),
+    });
+    if (bytes.length > maxBackupBytes) {
+      throw const FormatException('백업 파일 용량 한도를 초과했습니다.');
+    }
+    return bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+  }
+
+  Future<({int templates, int runs, int staff, int assets})> importBackup(
+    Uint8List bytes,
+  ) =>
+      _mutate(() async {
+        const invalid = FormatException('지원되는 하나씩 백업 파일을 선택하세요.');
+        if (bytes.length > maxBackupBytes) {
+          throw const FormatException('백업 파일 용량 한도를 초과했습니다.');
+        }
+        final String decodedText;
+        try {
+          decodedText = utf8.decode(bytes);
+        } on FormatException {
+          throw invalid;
+        }
+        if (_exceedsJsonDepth(decodedText, maxStorageJsonDepth)) {
+          throw invalid;
+        }
+        final Map<String, dynamic>? backup;
+        try {
+          backup = _asStringKeyedMap(jsonDecode(decodedText));
+        } on FormatException {
+          throw invalid;
+        } on Error {
+          throw invalid;
+        }
+        if (backup == null ||
+            backup.keys.any((key) => !_backupKeys.contains(key))) {
+          throw invalid;
+        }
+        final rawTemplates = backup['templates'];
+        final rawRuns = backup['runs'];
+        final version = backup['version'];
+        if (backup['format'] != 'hanassik' ||
+            (version != 1 && version != _backupVersion) ||
+            rawTemplates is! List ||
+            rawRuns is! List) {
+          throw invalid;
+        }
+        _checkBackupCapacity(rawTemplates.length, rawRuns.length);
+        final rawOperations = backup['operations'];
+        if (version == _backupVersion && rawOperations is! Map) throw invalid;
+        if (version == 1 && rawOperations != null) throw invalid;
+        final incomingOperations = _OperationsData.fromStorage(
+          version == _backupVersion ? rawOperations : null,
+        );
+        if (incomingOperations.recovered) throw invalid;
+        final nextOperations =
+            _mergeOperationsFromBackup(incomingOperations.value);
+        final importedStaff = nextOperations.staff.length - staff.length;
+        final importedAssets = nextOperations.assets.length - assets.length;
+        final staffIds =
+            nextOperations.staff.map((person) => person.id).toSet();
+        final assetIds = nextOperations.assets.map((asset) => asset.id).toSet();
+
+        final seenTemplates = <String>{};
+        final seenRuns = <String>{};
+        final nextTemplates = {
+          for (final template in templates) template.id: template
+        };
+        final presets = {
+          for (final preset in helpdeskTemplates) preset.id: preset
+        };
+        var importedTemplates = 0;
+        for (final raw in rawTemplates) {
+          final item = _templateFromStorage(raw, seenTemplates);
+          if (item == null || item.recovered) throw invalid;
+          final template = item.value;
+          final existing = nextTemplates[template.id];
+          final preset = presets[template.id];
+          if (existing == null ||
+              (preset != null &&
+                  _sameTemplate(existing, preset) &&
+                  !_sameTemplate(existing, template))) {
+            nextTemplates[template.id] = template;
+            importedTemplates++;
+          }
+        }
+
+        final runIds = runs.map((run) => run.id).toSet();
+        final incomingRuns = <WorkRun>[];
+        var remainingEncodedBytes = maxTotalAttachmentEncodedBytes;
+        for (final run in runs) {
+          for (final attachment in run.attachments) {
+            remainingEncodedBytes -= attachment.dataBase64.length;
+          }
+        }
+        for (final raw in rawRuns) {
+          // Validate each backup run against per-run caps without dropping
+          // valid items belonging to already-present run IDs prematurely;
+          // total merged attachment budget is enforced right after merging.
+          final item = _runFromStorage(
+            raw,
+            seenRuns,
+            maxTotalAttachmentEncodedBytes,
+          );
+          if (item == null || item.recovered) throw invalid;
+          if ((item.value.staffId != null &&
+                  !staffIds.contains(item.value.staffId)) ||
+              (item.value.assetId != null &&
+                  !assetIds.contains(item.value.assetId))) {
+            throw invalid;
+          }
+          if (!runIds.contains(item.value.id)) {
+            incomingRuns.add(item.value);
+          }
+        }
+        final nextRuns = [...incomingRuns, ...runs];
+        _checkBackupCapacity(nextTemplates.length, nextRuns.length);
+        if (incomingRuns.any((run) => run.attachments.isNotEmpty)) {
+          var incomingEncodedBytes = 0;
+          for (final run in incomingRuns) {
+            for (final attachment in run.attachments) {
+              incomingEncodedBytes += attachment.dataBase64.length;
+            }
+          }
+          if (incomingEncodedBytes > remainingEncodedBytes) {
+            throw const HanassikCapacityException(
+              '첨부파일 전체 용량이 한도에 도달했습니다. 필요한 파일을 저장한 뒤 첨부 공간을 비워주세요.',
+            );
+          }
+        }
+
+        String? operationsJson;
+        String? templatesJson;
+        String? runsJson;
+        final hasOperationsChanges = importedStaff > 0 || importedAssets > 0;
+        final hasTemplateChanges = importedTemplates > 0;
+        final hasRunChanges = incomingRuns.isNotEmpty;
+        if (hasOperationsChanges || hasTemplateChanges || hasRunChanges) {
+          operationsJson = jsonEncode(nextOperations.toJson());
+          templatesJson = _encodeTemplates(nextTemplates.values.toList());
+          runsJson = _encodeRuns(nextRuns);
+
+          final encodedLength = utf8ByteLength(operationsJson) +
+              utf8ByteLength(templatesJson) +
+              utf8ByteLength(runsJson) +
+              128;
+          if (encodedLength > maxBackupBytes) {
+            throw const FormatException('백업 파일 용량 한도를 초과했습니다.');
+          }
+
+          final nextOpsBytes = hasOperationsChanges
+              ? utf8ByteLength(operationsJson)
+              : _storedKeyBytes(_operationsKey);
+          final nextTplBytes = hasTemplateChanges
+              ? utf8ByteLength(templatesJson)
+              : _storedKeyBytes(_templatesKey);
+          final nextRunsBytes = hasRunChanges
+              ? utf8ByteLength(runsJson)
+              : _storedKeyBytes(_runsKey);
+          if ((hasOperationsChanges &&
+                  !_fitsSingleKeyWriteLimit(
+                    operationsJson,
+                    maxChars: maxOperationsStorageLength,
+                    maxBytes: maxOperationsWriteBytes,
+                  )) ||
+              (hasTemplateChanges &&
+                  !_fitsSingleKeyWriteLimit(
+                    templatesJson,
+                    maxChars: maxTemplatesStorageLength,
+                    maxBytes: maxTemplatesWriteBytes,
+                  )) ||
+              (hasRunChanges &&
+                  !_fitsSingleKeyWriteLimit(
+                    runsJson,
+                    maxChars: maxRunsStorageLength,
+                    maxBytes: maxRunsWriteBytes,
+                  )) ||
+              nextOpsBytes + nextTplBytes + nextRunsBytes >
+                  maxTotalStorageBytes) {
+            throw const HanassikCapacityException('저장 용량 한도를 초과했습니다.');
+          }
+        }
+
+        // Each merge preserves existing records, so a retry can finish a partial write.
+        try {
+          final templatesShrink = hasTemplateChanges &&
+              templatesJson != null &&
+              utf8ByteLength(templatesJson) < _storedKeyBytes(_templatesKey);
+          if (templatesShrink) {
+            await _commitImportedTemplates(
+              nextTemplates.values.toList(),
+              templatesJson,
+            );
+          }
+          if (hasOperationsChanges && operationsJson != null) {
+            await _saveOperationsEncoded(nextOperations, operationsJson);
+          }
+          if (hasTemplateChanges && templatesJson != null && !templatesShrink) {
+            await _commitImportedTemplates(
+              nextTemplates.values.toList(),
+              templatesJson,
+            );
+          }
+          if (hasRunChanges && runsJson != null) {
+            final saved = await _writePreference(_runsKey, runsJson);
+            if (!saved) {
+              throw StateError('진행 업무 저장에 실패했습니다.');
+            }
+            runs.insertAll(0, incomingRuns);
+          }
+        } finally {
+          notifyListeners();
+        }
+        return (
+          templates: importedTemplates,
+          runs: incomingRuns.length,
+          staff: importedStaff,
+          assets: importedAssets,
+        );
+      });
+
+  Future<void> _commitImportedTemplates(
+    List<WorkTemplate> nextTemplates,
+    String templatesJson,
+  ) async {
+    final saved = await _writePreference(_templatesKey, templatesJson);
+    if (!saved) {
+      throw StateError('템플릿 저장에 실패했습니다.');
+    }
+    if (!_isSeededFlagTrue()) {
+      try {
+        await _preferences.setBool(_hasSeededDefaultsKey, true);
+      } on Object {
+        // Templates are already persisted; keep memory consistent with storage.
+      }
+    }
+    templates
+      ..clear()
+      ..addAll(nextTemplates);
+  }
+
+  static bool _sameTemplate(WorkTemplate a, WorkTemplate b) =>
+      a.title == b.title && listEquals(a.steps, b.steps);
+
+  static void _checkBackupCapacity(int templates, int runs) {
+    if (templates > maxSavedTemplates || runs > maxSavedRuns) {
+      throw const HanassikCapacityException(
+        '템플릿과 업무는 각각 최대 100개까지 저장할 수 있습니다.',
       );
-      if (template == null) {
-        return false;
-      }
-
-      final nextTemplates = [
-        template,
-        ...templates,
-      ].take(maxSavedTemplates).toList();
-
-      await _saveTemplates(nextTemplates);
-      templates
-        ..clear()
-        ..addAll(nextTemplates);
-      notifyListeners();
-      return true;
-    });
+    }
   }
 
-  Future<void> deleteTemplate(String id) {
-    return _serialized(() async {
-      final nextTemplates =
-          templates.where((template) => template.id != id).toList();
-      if (nextTemplates.length == templates.length) {
-        return;
-      }
+  Future<bool> addTemplate(String title, List<String> steps) =>
+      _mutate(() async {
+        final existingIds = {for (final item in templates) item.id};
+        final template = _buildTemplate(
+          title: title,
+          steps: steps,
+          id: _uniqueNewId(existingIds),
+        );
+        if (template == null) {
+          return false;
+        }
 
-      await _saveTemplates(nextTemplates, allowShrinkOverBudget: true);
-      templates
-        ..clear()
-        ..addAll(nextTemplates);
-      notifyListeners();
-    });
-  }
+        if (templates.length >= maxSavedTemplates) {
+          throw const HanassikCapacityException(
+            '템플릿은 최대 ${HanassikStore.maxSavedTemplates}개까지 저장할 수 있습니다.',
+          );
+        }
+        final nextTemplates = [template, ...templates];
+
+        await _saveTemplates(nextTemplates);
+        templates
+          ..clear()
+          ..addAll(nextTemplates);
+        notifyListeners();
+        return true;
+      });
+
+  Future<void> deleteTemplate(String id) => _mutate(() async {
+        final nextTemplates =
+            templates.where((template) => template.id != id).toList();
+        if (nextTemplates.length == templates.length) {
+          return;
+        }
+
+        await _saveTemplates(nextTemplates, allowShrinkOverBudget: true);
+        templates
+          ..clear()
+          ..addAll(nextTemplates);
+        notifyListeners();
+      });
 
   Future<bool> updateTemplate(
     String id,
     String title,
     List<String> steps,
-  ) {
-    return _serialized(() async {
-      final templateIndex =
-          templates.indexWhere((template) => template.id == id);
-      if (templateIndex == -1) {
-        return false;
-      }
+  ) =>
+      _mutate(() async {
+        final templateIndex =
+            templates.indexWhere((template) => template.id == id);
+        if (templateIndex == -1) {
+          return false;
+        }
 
-      final template = _buildTemplate(title: title, steps: steps, id: id);
-      if (template == null) {
-        return false;
-      }
+        final template = _buildTemplate(title: title, steps: steps, id: id);
+        if (template == null) {
+          return false;
+        }
 
-      final nextTemplates = List<WorkTemplate>.from(templates);
-      nextTemplates[templateIndex] = template;
+        final nextTemplates = List<WorkTemplate>.from(templates);
+        nextTemplates[templateIndex] = template;
 
-      await _saveTemplates(nextTemplates);
-      templates
-        ..clear()
-        ..addAll(nextTemplates);
-      notifyListeners();
-      return true;
-    });
-  }
+        await _saveTemplates(nextTemplates);
+        templates
+          ..clear()
+          ..addAll(nextTemplates);
+        notifyListeners();
+        return true;
+      });
 
   Future<bool> startRun(
     WorkTemplate template, {
     String? title,
     String note = '',
-  }) {
-    return _serialized(() async {
-      final normalizedTemplate = _buildTemplate(
-        title: template.title,
-        steps: template.steps,
-        id: template.id,
-      );
-      if (normalizedTemplate == null) {
-        return false;
-      }
+    String ticketId = '',
+    String requester = '',
+    String asset = '',
+    String? staffId,
+    String? assetId,
+    RunPriority priority = RunPriority.normal,
+  }) =>
+      _mutate(() async {
+        final normalizedTemplate = _buildTemplate(
+          title: template.title,
+          steps: template.steps,
+          id: template.id,
+        );
+        if (normalizedTemplate == null) {
+          return false;
+        }
+        if (runs.length >= maxSavedRuns) {
+          throw const HanassikCapacityException(
+            '업무는 최대 ${HanassikStore.maxSavedRuns}개까지 저장할 수 있습니다.',
+          );
+        }
 
-      final normalizedTitle = _normalizeOptionalText(title, maxTitleLength) ??
-          normalizedTemplate.title;
-      final normalizedNote =
-          _normalizeOptionalText(note, maxRunNoteLength, allowNewlines: true) ??
-              '';
+        final normalizedTitle = _normalizeOptionalText(title, maxTitleLength) ??
+            normalizedTemplate.title;
+        final normalizedNote = _normalizeOptionalText(
+              note,
+              maxRunNoteLength,
+              allowNewlines: true,
+            ) ??
+            '';
+        final person = _linkedStaff(staffId);
+        final equipment = _linkedAsset(assetId);
+        final existingRunIds = {for (final item in runs) item.id};
 
-      final existingRunIds = {for (final item in runs) item.id};
-      final nextRuns = [
-        WorkRun(
-          id: _uniqueNewId(existingRunIds),
-          title: normalizedTitle,
-          templateTitle: normalizedTemplate.title,
-          note: normalizedNote,
-          steps: List<String>.from(normalizedTemplate.steps),
-          checked: List<bool>.filled(normalizedTemplate.steps.length, false),
-          startedAt: DateTime.now(),
-        ),
-        ...runs,
-      ].take(maxSavedRuns).toList();
+        final nextRuns = [
+          WorkRun(
+            id: _uniqueNewId(existingRunIds),
+            title: normalizedTitle,
+            templateTitle: normalizedTemplate.title,
+            note: normalizedNote,
+            ticketId: _normalizeOptionalText(ticketId, maxTicketIdLength) ?? '',
+            requester: _normalizeOptionalText(requester, maxRequesterLength) ??
+                person?.name ??
+                '',
+            asset: _normalizeOptionalText(asset, maxAssetLength) ??
+                equipment?.tag ??
+                '',
+            staffId: person?.id,
+            assetId: equipment?.id,
+            priority: priority,
+            steps: List<String>.from(normalizedTemplate.steps),
+            checked: List<bool>.filled(normalizedTemplate.steps.length, false),
+            startedAt: DateTime.now(),
+          ),
+          ...runs,
+        ];
 
-      await _saveRuns(nextRuns);
-      runs
-        ..clear()
-        ..addAll(nextRuns);
-      notifyListeners();
-      return true;
-    });
-  }
+        await _saveRuns(nextRuns);
+        runs
+          ..clear()
+          ..addAll(nextRuns);
+        notifyListeners();
+        return true;
+      });
 
   Future<bool> updateRunDetails(
     String runId, {
     required String title,
     required String note,
-  }) {
-    return _serialized(() async {
-      final runIndex = runs.indexWhere((run) => run.id == runId);
-      if (runIndex == -1 || runs[runIndex].isDone) {
-        return false;
-      }
+    String? ticketId,
+    String? requester,
+    String? asset,
+    String? staffId,
+    String? assetId,
+    bool clearStaffLink = false,
+    bool clearAssetLink = false,
+    RunPriority? priority,
+  }) =>
+      _mutate(() async {
+        final runIndex = runs.indexWhere((run) => run.id == runId);
+        if (runIndex == -1) {
+          return false;
+        }
 
-      final normalizedTitle = _normalizeRequiredText(title, maxTitleLength);
-      if (normalizedTitle == null) {
-        return false;
-      }
-      final normalizedNote =
-          _normalizeOptionalText(note, maxRunNoteLength, allowNewlines: true) ??
-              '';
+        final normalizedTitle = _normalizeRequiredText(title, maxTitleLength);
+        if (normalizedTitle == null) {
+          return false;
+        }
+        final normalizedNote = _normalizeOptionalText(
+              note,
+              maxRunNoteLength,
+              allowNewlines: true,
+            ) ??
+            '';
 
-      final nextRuns = List<WorkRun>.from(runs);
-      nextRuns[runIndex] = runs[runIndex].copyWith(
-        title: normalizedTitle.value,
-        note: normalizedNote,
-      );
+        final person = clearStaffLink ? null : _linkedStaff(staffId);
+        final equipment = clearAssetLink ? null : _linkedAsset(assetId);
+        final nextRuns = List<WorkRun>.from(runs);
+        nextRuns[runIndex] = runs[runIndex].copyWith(
+          title: normalizedTitle.value,
+          note: normalizedNote,
+          ticketId: ticketId == null
+              ? null
+              : _normalizeOptionalText(ticketId, maxTicketIdLength) ?? '',
+          requester: requester == null && person == null
+              ? null
+              : _normalizeOptionalText(requester, maxRequesterLength) ??
+                  person?.name ??
+                  '',
+          asset: asset == null && equipment == null
+              ? null
+              : _normalizeOptionalText(asset, maxAssetLength) ??
+                  equipment?.tag ??
+                  '',
+          staffId: person?.id,
+          assetId: equipment?.id,
+          clearStaffLink: clearStaffLink,
+          clearAssetLink: clearAssetLink,
+          priority: priority,
+        );
 
-      await _saveRuns(nextRuns);
-      runs
-        ..clear()
-        ..addAll(nextRuns);
-      notifyListeners();
-      return true;
-    });
+        await _saveRuns(nextRuns);
+        runs
+          ..clear()
+          ..addAll(nextRuns);
+        notifyListeners();
+        return true;
+      });
+
+  SupportStaff? _linkedStaff(String? id) {
+    if (id == null) return null;
+    final person = staffById(id);
+    if (person == null) throw const OperationsException('등록된 직원을 선택하세요.');
+    return person;
   }
 
-  Future<void> toggleStep(String runId, int index, bool value) {
-    return _serialized(() async {
-      final runIndex = runs.indexWhere((run) => run.id == runId);
-      if (runIndex == -1 ||
-          index < 0 ||
-          index >= runs[runIndex].checked.length) {
-        return;
-      }
-
-      final checked = List<bool>.from(runs[runIndex].checked);
-      checked[index] = value;
-
-      final wasDone = runs[runIndex].isDone;
-      final updatedRun = runs[runIndex].copyWith(checked: checked);
-      final nextRuns = List<WorkRun>.from(runs);
-      nextRuns[runIndex] = updatedRun.isDone
-          ? updatedRun.copyWith(
-              endedAt: wasDone ? runs[runIndex].endedAt : DateTime.now(),
-            )
-          : updatedRun.copyWith(clearEndedAt: true);
-
-      await _saveRuns(nextRuns);
-      runs
-        ..clear()
-        ..addAll(nextRuns);
-      notifyListeners();
-    });
+  AssetRecord? _linkedAsset(String? id) {
+    if (id == null) return null;
+    final asset = assetById(id);
+    if (asset == null) throw const OperationsException('등록된 자산을 선택하세요.');
+    return asset;
   }
+
+  Future<void> addTroubleshootingEntry(
+    String runId,
+    TroubleshootingStage stage,
+    String text,
+  ) =>
+      _mutate(() async {
+        final index = runs.indexWhere((run) => run.id == runId);
+        if (index == -1) throw const OperationsException('업무를 찾을 수 없습니다.');
+        final normalized = _sanitizeBoundedText(
+          text,
+          maxTroubleshootingTextLength + 2,
+          allowNewlines: true,
+        );
+        if (normalized.isEmpty ||
+            normalized.length > maxTroubleshootingTextLength) {
+          throw const OperationsException('장애 기록은 1~600자로 입력하세요.');
+        }
+        final run = runs[index];
+        if (run.troubleshooting.length >= maxTroubleshootingEntries) {
+          throw const HanassikCapacityException('업무당 장애 기록 저장 한도에 도달했습니다.');
+        }
+        final existingEntryIds = {
+          for (final entry in run.troubleshooting) entry.id,
+        };
+        final updated = run.copyWith(troubleshooting: [
+          ...run.troubleshooting,
+          TroubleshootingEntry(
+            id: _uniqueNewId(existingEntryIds),
+            stage: stage,
+            text: normalized,
+            at: DateTime.now(),
+          ),
+        ]);
+        final nextRuns = List<WorkRun>.from(runs)..[index] = updated;
+        await _saveRuns(nextRuns);
+        runs[index] = updated;
+        notifyListeners();
+      });
+
+  Future<bool> setRunWaiting(String runId, bool waiting) => _mutate(() async {
+        final index = runs.indexWhere((run) => run.id == runId);
+        if (index == -1 || runs[index].isDone) return false;
+        if (runs[index].isWaiting == waiting) return true;
+
+        final nextRuns = List<WorkRun>.from(runs);
+        nextRuns[index] = runs[index].copyWith(isWaiting: waiting);
+        await _saveRuns(nextRuns);
+        runs[index] = nextRuns[index];
+        notifyListeners();
+        return true;
+      });
+
+  Future<void> toggleStep(String runId, int index, bool value) =>
+      _mutate(() async {
+        final runIndex = runs.indexWhere((run) => run.id == runId);
+        if (runIndex == -1 ||
+            index < 0 ||
+            index >= runs[runIndex].checked.length) {
+          return;
+        }
+
+        final checked = List<bool>.from(runs[runIndex].checked);
+        checked[index] = value;
+
+        final wasDone = runs[runIndex].isDone;
+        final updatedRun = runs[runIndex].copyWith(checked: checked);
+        final nextRuns = List<WorkRun>.from(runs);
+        nextRuns[runIndex] = updatedRun.isDone
+            ? updatedRun.copyWith(
+                endedAt: wasDone ? runs[runIndex].endedAt : DateTime.now(),
+                isWaiting: false,
+              )
+            : updatedRun.copyWith(clearEndedAt: true);
+
+        await _saveRuns(nextRuns);
+        runs
+          ..clear()
+          ..addAll(nextRuns);
+        notifyListeners();
+      });
 
   Future<bool> addAttachments(
     String runId,
     List<WorkAttachment> attachments,
-  ) {
-    return _serialized(() async {
-      final runIndex = runs.indexWhere((run) => run.id == runId);
-      if (runIndex == -1 || attachments.isEmpty) {
-        return false;
-      }
-
-      final run = runs[runIndex];
-      final remainingSlots = maxAttachmentsPerRun - run.attachments.length;
-      if (remainingSlots <= 0) {
-        return false;
-      }
-
-      final normalizedAttachments = <WorkAttachment>[];
-      final seenIds = {
-        for (final attachment in run.attachments) attachment.id,
-      };
-      var totalImagePixels = runImagePixelCount(run.attachments);
-      for (final attachment in attachments) {
-        if (normalizedAttachments.length == remainingSlots) {
-          break;
+  ) =>
+      _mutate(() async {
+        final runIndex = runs.indexWhere((run) => run.id == runId);
+        if (runIndex == -1 || attachments.isEmpty) {
+          return false;
         }
 
-        final normalized = _normalizeAttachment(
-          attachment,
-          seenIds,
-          remainingImagePixels: maxImagePixelsPerRun - totalImagePixels,
+        final run = runs[runIndex];
+        final remainingSlots = maxAttachmentsPerRun - run.attachments.length;
+        if (remainingSlots <= 0) {
+          return false;
+        }
+
+        final normalizedAttachments = <WorkAttachment>[];
+        final seenIds = {
+          for (final attachment in run.attachments) attachment.id,
+        };
+        var totalImagePixels = runImagePixelCount(run.attachments);
+        for (final attachment in attachments) {
+          if (normalizedAttachments.length == remainingSlots) {
+            break;
+          }
+
+          final normalized = _normalizeAttachment(
+            attachment,
+            seenIds,
+            remainingImagePixels: maxImagePixelsPerRun - totalImagePixels,
+          );
+          if (normalized == null) {
+            continue;
+          }
+          totalImagePixels += normalized.imagePixels;
+          normalizedAttachments.add(normalized.value);
+        }
+
+        if (normalizedAttachments.isEmpty) {
+          return false;
+        }
+
+        final existingBytes = totalAttachmentEncodedBytes;
+        final newBytes = normalizedAttachments.fold<int>(
+          0,
+          (total, attachment) => total + attachment.dataBase64.length,
         );
-        if (normalized == null) {
-          continue;
+        if (existingBytes + newBytes > maxTotalAttachmentEncodedBytes) {
+          return false;
         }
-        totalImagePixels += normalized.imagePixels;
-        normalizedAttachments.add(normalized.value);
-      }
 
-      if (normalizedAttachments.isEmpty) {
-        return false;
-      }
+        final nextRuns = List<WorkRun>.from(runs);
+        nextRuns[runIndex] = run.copyWith(
+          attachments: [
+            ...run.attachments,
+            ...normalizedAttachments,
+          ],
+        );
 
-      final existingBytes = totalAttachmentEncodedBytes;
-      final newBytes = normalizedAttachments.fold<int>(
-        0,
-        (total, attachment) => total + attachment.dataBase64.length,
-      );
-      if (existingBytes + newBytes > maxTotalAttachmentEncodedBytes) {
-        return false;
-      }
+        final encoded = _encodeRuns(nextRuns);
+        if (!_fitsSerializedPayloadBudget(key: _runsKey, encoded: encoded)) {
+          return false;
+        }
 
-      final nextRuns = List<WorkRun>.from(runs);
-      nextRuns[runIndex] = run.copyWith(
-        attachments: [
-          ...run.attachments,
-          ...normalizedAttachments,
-        ],
-      );
+        await _saveEncodedRuns(encoded);
+        runs
+          ..clear()
+          ..addAll(nextRuns);
+        notifyListeners();
+        return true;
+      });
 
-      final encoded = _encodeRuns(nextRuns);
-      if (!_fitsSerializedPayloadBudget(key: _runsKey, encoded: encoded)) {
-        return false;
-      }
+  Future<bool> removeAttachment(String runId, String attachmentId) =>
+      _mutate(() async {
+        final runIndex = runs.indexWhere((run) => run.id == runId);
+        if (runIndex == -1) {
+          return false;
+        }
 
-      await _saveEncodedRuns(encoded);
-      runs
-        ..clear()
-        ..addAll(nextRuns);
-      notifyListeners();
-      return true;
-    });
-  }
+        final run = runs[runIndex];
+        final nextAttachments = run.attachments
+            .where((attachment) => attachment.id != attachmentId)
+            .toList();
+        if (nextAttachments.length == run.attachments.length) {
+          return false;
+        }
 
-  Future<bool> removeAttachment(String runId, String attachmentId) {
-    return _serialized(() async {
-      final runIndex = runs.indexWhere((run) => run.id == runId);
-      if (runIndex == -1) {
-        return false;
-      }
+        final nextRuns = List<WorkRun>.from(runs);
+        nextRuns[runIndex] = run.copyWith(attachments: nextAttachments);
 
-      final run = runs[runIndex];
-      final nextAttachments = run.attachments
-          .where((attachment) => attachment.id != attachmentId)
-          .toList();
-      if (nextAttachments.length == run.attachments.length) {
-        return false;
-      }
+        await _saveRuns(nextRuns, allowShrinkOverBudget: true);
+        runs
+          ..clear()
+          ..addAll(nextRuns);
+        notifyListeners();
+        return true;
+      });
 
-      final nextRuns = List<WorkRun>.from(runs);
-      nextRuns[runIndex] = run.copyWith(attachments: nextAttachments);
+  Future<bool> deleteRun(String id) => _mutate(() async {
+        final nextRuns = runs.where((run) => run.id != id).toList();
+        if (nextRuns.length == runs.length) {
+          return false;
+        }
 
-      await _saveRuns(nextRuns, allowShrinkOverBudget: true);
-      runs
-        ..clear()
-        ..addAll(nextRuns);
-      notifyListeners();
-      return true;
-    });
-  }
+        await _saveRuns(nextRuns, allowShrinkOverBudget: true);
+        runs
+          ..clear()
+          ..addAll(nextRuns);
+        notifyListeners();
+        return true;
+      });
 
-  Future<void> deleteRun(String id) {
-    return _serialized(() async {
-      final nextRuns = runs.where((run) => run.id != id).toList();
-      if (nextRuns.length == runs.length) {
-        return;
-      }
+  Future<int> deleteCompletedRuns() => _mutate(() async {
+        final nextRuns = runs.where((run) => !run.isDone).toList();
+        final deletedCount = runs.length - nextRuns.length;
+        if (deletedCount == 0) {
+          return 0;
+        }
 
-      await _saveRuns(nextRuns, allowShrinkOverBudget: true);
-      runs
-        ..clear()
-        ..addAll(nextRuns);
-      notifyListeners();
-    });
-  }
-
-  Future<int> deleteCompletedRuns() {
-    return _serialized(() async {
-      final nextRuns = runs.where((run) => !run.isDone).toList();
-      final deletedCount = runs.length - nextRuns.length;
-      if (deletedCount == 0) {
-        return 0;
-      }
-
-      await _saveRuns(nextRuns, allowShrinkOverBudget: true);
-      runs
-        ..clear()
-        ..addAll(nextRuns);
-      notifyListeners();
-      return deletedCount;
-    });
-  }
-
-  Future<T> _serialized<T>(Future<T> Function() action) {
-    final previous = _writeChain;
-    final completer = Completer<void>();
-    _writeChain = completer.future;
-    return previous.then((_) => action()).whenComplete(() {
-      if (!completer.isCompleted) {
-        completer.complete();
-      }
-    });
-  }
+        await _saveRuns(nextRuns, allowShrinkOverBudget: true);
+        runs
+          ..clear()
+          ..addAll(nextRuns);
+        notifyListeners();
+        return deletedCount;
+      });
 
   void dismissRecoveryNotice() {
     if (!recoveredFromStorage) {
@@ -581,7 +1103,16 @@ class HanassikStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  bool _loadTemplates() {
+  Future<T> _mutate<T>(Future<T> Function() mutation) {
+    final result = _pendingWrite.then((_) => mutation());
+    _pendingWrite = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace __) {},
+    );
+    return result;
+  }
+
+  bool _loadTemplates({int reservedBytes = 0}) {
     final stored = _readStringPreference(_templatesKey);
     if (stored.corrupted) {
       templates.clear();
@@ -623,7 +1154,7 @@ class HanassikStore extends ChangeNotifier {
 
     final maxAllowedTemplatesBytes = min(
       maxTemplatesWriteBytes,
-      max(2, maxTotalStorageBytes - 2),
+      max(2, maxTotalStorageBytes - reservedBytes - 2),
     );
     if (!_fitsSingleKeyWriteLimit(
       raw,
@@ -825,16 +1356,28 @@ class HanassikStore extends ChangeNotifier {
     return encoded.length <= maxChars && utf8ByteLength(encoded) <= maxBytes;
   }
 
+  int _storedKeyBytes(String key) {
+    final raw = _readStringPreference(key).value;
+    return raw == null ? 0 : utf8ByteLength(raw);
+  }
+
   bool _fitsSerializedPayloadBudget({
     required String key,
     required String encoded,
     bool allowShrinkOverBudget = false,
   }) {
-    final isTemplates = key == _templatesKey;
-    final maxChars =
-        isTemplates ? maxTemplatesStorageLength : maxRunsStorageLength;
-    final maxKeyBytes =
-        isTemplates ? maxTemplatesWriteBytes : maxRunsWriteBytes;
+    final int maxChars;
+    final int maxKeyBytes;
+    if (key == _templatesKey) {
+      maxChars = maxTemplatesStorageLength;
+      maxKeyBytes = maxTemplatesWriteBytes;
+    } else if (key == _operationsKey) {
+      maxChars = maxOperationsStorageLength;
+      maxKeyBytes = maxOperationsWriteBytes;
+    } else {
+      maxChars = maxRunsStorageLength;
+      maxKeyBytes = maxRunsWriteBytes;
+    }
     if (encoded.length > maxChars) {
       return false;
     }
@@ -842,9 +1385,12 @@ class HanassikStore extends ChangeNotifier {
     if (encodedBytes > maxKeyBytes) {
       return false;
     }
-    final otherKey = isTemplates ? _runsKey : _templatesKey;
-    final otherRaw = _readStringPreference(otherKey).value;
-    final otherBytes = otherRaw == null ? 0 : utf8ByteLength(otherRaw);
+    var otherBytes = 0;
+    for (final candidate in const [_templatesKey, _runsKey, _operationsKey]) {
+      if (candidate != key) {
+        otherBytes += _storedKeyBytes(candidate);
+      }
+    }
     if (encodedBytes + otherBytes <= maxTotalStorageBytes) {
       return true;
     }
@@ -896,7 +1442,7 @@ class HanassikStore extends ChangeNotifier {
     )) {
       throw StateError('템플릿 저장 용량 한도를 초과했습니다.');
     }
-    final saved = await _preferences.setString(_templatesKey, encoded);
+    final saved = await _writePreference(_templatesKey, encoded);
     if (!saved) {
       throw StateError('템플릿 저장에 실패했습니다.');
     }
@@ -931,9 +1477,45 @@ class HanassikStore extends ChangeNotifier {
     )) {
       throw StateError('진행 업무 저장 용량 한도를 초과했습니다.');
     }
-    final saved = await _preferences.setString(_runsKey, encoded);
+    final saved = await _writePreference(_runsKey, encoded);
     if (!saved) {
       throw StateError('진행 업무 저장에 실패했습니다.');
+    }
+  }
+
+  Future<void> _saveOperationsEncoded(
+    _OperationsData next,
+    String encoded, {
+    bool allowShrinkOverBudget = false,
+  }) async {
+    _checkOperationsCapacity(next);
+    if (!_fitsSerializedPayloadBudget(
+      key: _operationsKey,
+      encoded: encoded,
+      allowShrinkOverBudget: allowShrinkOverBudget,
+    )) {
+      throw const OperationsException('직원과 장비 저장 용량 한도를 초과했습니다.');
+    }
+    final saved = await _writePreference(_operationsKey, encoded);
+    if (!saved) {
+      throw const OperationsException('직원과 장비 정보를 저장하지 못했습니다.');
+    }
+    _operations = next;
+  }
+
+  Future<bool> _writePreference(String key, String value) async {
+    var saved = false;
+    try {
+      saved = await _preferences.setString(key, value);
+      return saved;
+    } finally {
+      if (!saved) {
+        try {
+          await _preferences.reload();
+        } on Object {
+          // Keep the original write failure if refreshing the cache also fails.
+        }
+      }
     }
   }
 
@@ -1068,8 +1650,11 @@ class HanassikStore extends ChangeNotifier {
 
     final rawTitle = json.containsKey('title') ? json['title'] : null;
     final title = _normalizeOptionalText(rawTitle, maxTitleLength);
-    recovered = recovered || (rawTitle is String && rawTitle != title);
-    if (rawTitle != null && rawTitle is! String) {
+    if (rawTitle is String) {
+      if (title == null || rawTitle != title) {
+        recovered = true;
+      }
+    } else if (rawTitle != null) {
       recovered = true;
     }
 
@@ -1079,10 +1664,37 @@ class HanassikStore extends ChangeNotifier {
       maxRunNoteLength,
       allowNewlines: true,
     );
-    recovered = recovered || (rawNote is String && rawNote != (note ?? ''));
-    if (rawNote != null && rawNote is! String) {
+    if (rawNote is String) {
+      if (rawNote != (note ?? '')) {
+        recovered = true;
+      }
+    } else if (rawNote != null) {
       recovered = true;
     }
+
+    final rawTicketId = json['ticketId'];
+    final rawRequester = json['requester'];
+    final rawAsset = json['asset'];
+    final rawStaffId = json['staffId'];
+    final rawAssetId = json['assetId'];
+    final rawPriority = json['priority'];
+    final rawWaiting = json['isWaiting'];
+    final ticketId =
+        _normalizeOptionalText(rawTicketId, maxTicketIdLength) ?? '';
+    final requester =
+        _normalizeOptionalText(rawRequester, maxRequesterLength) ?? '';
+    final asset = _normalizeOptionalText(rawAsset, maxAssetLength) ?? '';
+    final staffId = _readReference(rawStaffId);
+    final assetId = _readReference(rawAssetId);
+    final priority = RunPriority.fromStored(rawPriority);
+    recovered = recovered ||
+        (rawTicketId != null && rawTicketId != ticketId) ||
+        (rawRequester != null && rawRequester != requester) ||
+        (rawAsset != null && rawAsset != asset) ||
+        (rawStaffId != null && rawStaffId != staffId) ||
+        (rawAssetId != null && rawAssetId != assetId) ||
+        (rawPriority != null && rawPriority != priority.name) ||
+        (rawWaiting != null && rawWaiting is! bool);
 
     final rawChecked = json['checked'];
     final checkedSource = rawChecked is List ? rawChecked : const <dynamic>[];
@@ -1137,6 +1749,10 @@ class HanassikStore extends ChangeNotifier {
     recovered = recovered || endedAt.recovered;
     var resolvedEndedAt = endedAt.value;
     final isDone = checked.every((item) => item);
+    final isWaiting = !isDone && rawWaiting == true;
+    if (isDone && rawWaiting == true) {
+      recovered = true;
+    }
     if (!isDone && resolvedEndedAt != null) {
       resolvedEndedAt = null;
       recovered = true;
@@ -1153,6 +1769,9 @@ class HanassikStore extends ChangeNotifier {
     );
     recovered = recovered || attachments.recovered;
 
+    final troubleshooting = _readTroubleshooting(json['troubleshooting']);
+    recovered = recovered || troubleshooting.recovered;
+
     final id = _normalizeId(json['id'], seenIds);
     recovered = recovered || id.recovered;
 
@@ -1162,14 +1781,102 @@ class HanassikStore extends ChangeNotifier {
         title: title ?? templateTitle.value,
         templateTitle: templateTitle.value,
         note: note ?? '',
+        ticketId: ticketId,
+        requester: requester,
+        asset: asset,
+        staffId: staffId,
+        assetId: assetId,
+        priority: priority,
+        isWaiting: isWaiting,
         steps: steps,
         checked: checked,
         attachments: attachments.values,
+        troubleshooting: troubleshooting.values,
         startedAt: startedAt.value,
         endedAt: resolvedEndedAt,
       ),
       recovered,
     );
+  }
+
+  static String? _readReference(Object? raw) {
+    if (raw is! String || raw.isEmpty || raw.length > _maxReferenceLength) {
+      return null;
+    }
+    final sanitized = _sanitizeBoundedText(
+      raw,
+      _maxReferenceLength,
+      allowNewlines: false,
+    );
+    return sanitized == raw ? raw : null;
+  }
+
+  static _StorageList<TroubleshootingEntry> _readTroubleshooting(Object? raw) {
+    if (raw == null) return const _StorageList([], false);
+    if (raw is! List) return const _StorageList([], true);
+    var recovered = false;
+    final entries = <TroubleshootingEntry>[];
+    final ids = <String>{};
+    final scanLimit =
+        raw.length > maxDecodedListItems ? maxDecodedListItems : raw.length;
+    if (raw.length > scanLimit) {
+      recovered = true;
+    }
+    for (var index = 0; index < scanLimit; index++) {
+      if (entries.length >= maxTroubleshootingEntries) {
+        recovered = true;
+        break;
+      }
+      final json = _asStringKeyedMap(raw[index]);
+      if (json == null) {
+        recovered = true;
+        continue;
+      }
+      final hasUnknownKeys =
+          json.keys.any((key) => !_troubleshootingKeys.contains(key));
+      final rawId = json['id'];
+      final rawStage = json['stage'];
+      final rawText = json['text'];
+      final rawAt = json['at'];
+      final id = _readReference(rawId);
+      final normalizedText = _normalizeRequiredText(
+        rawText,
+        maxTroubleshootingTextLength,
+        allowNewlines: true,
+      );
+      final at = rawAt is String && rawAt.length <= 64
+          ? DateTime.tryParse(rawAt)
+          : null;
+      TroubleshootingStage? stage;
+      for (final candidate in TroubleshootingStage.values) {
+        if (candidate.name == rawStage) {
+          stage = candidate;
+          break;
+        }
+      }
+      if (id == null ||
+          normalizedText == null ||
+          at == null ||
+          rawAt is! String ||
+          rawAt != rawAt.trim() ||
+          stage == null ||
+          !ids.add(id)) {
+        recovered = true;
+        continue;
+      }
+      if (normalizedText.recovered || hasUnknownKeys) {
+        recovered = true;
+      }
+      entries.add(
+        TroubleshootingEntry(
+          id: id,
+          stage: stage,
+          text: normalizedText.value,
+          at: at,
+        ),
+      );
+    }
+    return _StorageList(entries, recovered);
   }
 
   static WorkTemplate? _buildTemplate({
@@ -1409,6 +2116,72 @@ class HanassikStore extends ChangeNotifier {
         width * height <= maxImagePixels;
   }
 
+  static bool _hasExifPrefix(Uint8List bytes, int offset, int end) {
+    return offset + 6 <= end &&
+        bytes[offset] == 0x45 &&
+        bytes[offset + 1] == 0x78 &&
+        bytes[offset + 2] == 0x69 &&
+        bytes[offset + 3] == 0x66 &&
+        bytes[offset + 4] == 0x00 &&
+        bytes[offset + 5] == 0x00;
+  }
+
+  /// Parses TIFF IFD0 orientation tag (0x0112) within `[tiffStart, end)`.
+  ///
+  /// Returns `true` for orientations 5..8 (which swap display width/height),
+  /// `false` for orientations 1..4, or `null` when missing/malformed.
+  static bool? _parseTiffExifSwapsDimensions(
+    Uint8List bytes,
+    ByteData data,
+    int tiffStart,
+    int end,
+  ) {
+    if (tiffStart < 0 || end > bytes.length || end - tiffStart < 8) {
+      return null;
+    }
+    final b0 = bytes[tiffStart];
+    final b1 = bytes[tiffStart + 1];
+    final Endian endian;
+    if (b0 == 0x49 && b1 == 0x49) {
+      endian = Endian.little;
+    } else if (b0 == 0x4D && b1 == 0x4D) {
+      endian = Endian.big;
+    } else {
+      return null;
+    }
+    if (data.getUint16(tiffStart + 2, endian) != 42) {
+      return null;
+    }
+    final tiffLen = end - tiffStart;
+    final ifd0Offset = data.getUint32(tiffStart + 4, endian);
+    if (ifd0Offset < 8 || ifd0Offset > tiffLen - 2) {
+      return null;
+    }
+    final ifd0Pos = tiffStart + ifd0Offset;
+    final entryCount = data.getUint16(ifd0Pos, endian);
+    final scanCount = entryCount > 128 ? 128 : entryCount;
+    for (var i = 0; i < scanCount; i++) {
+      final entryPos = ifd0Pos + 2 + i * 12;
+      if (entryPos + 12 > end) {
+        break;
+      }
+      if (data.getUint16(entryPos, endian) != 0x0112) {
+        continue;
+      }
+      final type = data.getUint16(entryPos + 2, endian);
+      final count = data.getUint32(entryPos + 4, endian);
+      if (type != 3 || count != 1) {
+        return null;
+      }
+      final orientation = data.getUint16(entryPos + 8, endian);
+      if (orientation >= 1 && orientation <= 8) {
+        return orientation >= 5 && orientation <= 8;
+      }
+      return null;
+    }
+    return null;
+  }
+
   static ImageHeaderInspection _inspectPng(Uint8List bytes) {
     const mime = 'image/png';
     if (bytes.length < 33) {
@@ -1529,6 +2302,7 @@ class HanassikStore extends ChangeNotifier {
     var markers = 0;
     int? sofWidth;
     int? sofHeight;
+    bool? exifSwaps;
     while (offset < bytes.length && markers < 512) {
       if (bytes[offset] != 0xFF) {
         return const ImageHeaderInspection.invalid(mime);
@@ -1557,6 +2331,18 @@ class HanassikStore extends ChangeNotifier {
       if (segLen < 2 || segLen > bytes.length - offset) {
         return const ImageHeaderInspection.invalid(mime);
       }
+      if (marker == 0xE1 && exifSwaps == null) {
+        final payloadStart = offset + 2;
+        final payloadEnd = offset + segLen;
+        if (_hasExifPrefix(bytes, payloadStart, payloadEnd)) {
+          exifSwaps = _parseTiffExifSwapsDimensions(
+            bytes,
+            data,
+            payloadStart + 6,
+            payloadEnd,
+          );
+        }
+      }
       final isSof = marker >= 0xC0 &&
           marker <= 0xCF &&
           marker != 0xC4 &&
@@ -1583,6 +2369,7 @@ class HanassikStore extends ChangeNotifier {
       mimeType: mime,
       width: sofWidth,
       height: sofHeight,
+      swapsDisplayDimensions: exifSwaps ?? false,
     );
   }
 
@@ -1791,6 +2578,7 @@ class HanassikStore extends ChangeNotifier {
       var cumulativeFramePixels = 0;
       var durationMs = 0;
       var sawStillImage = false;
+      bool? exifSwaps;
       while (offset + 8 <= bytes.length && chunks < 512) {
         chunks++;
         final tag = data.getUint32(offset, Endian.big);
@@ -1870,6 +2658,19 @@ class HanassikStore extends ChangeNotifier {
             return const ImageHeaderInspection.invalid(mime);
           }
           sawStillImage = true;
+        } else if (tag == 0x45584946 && exifSwaps == null) {
+          // EXIF
+          final payloadStart = offset + 8;
+          final payloadEnd = payloadStart + len;
+          final tiffStart = _hasExifPrefix(bytes, payloadStart, payloadEnd)
+              ? payloadStart + 6
+              : payloadStart;
+          exifSwaps = _parseTiffExifSwapsDimensions(
+            bytes,
+            data,
+            tiffStart,
+            payloadEnd,
+          );
         }
         offset += 8 + advance;
       }
@@ -1890,6 +2691,7 @@ class HanassikStore extends ChangeNotifier {
         frameCount: resolvedFrames,
         durationMs: durationMs,
         totalPixels: totalPixels,
+        swapsDisplayDimensions: exifSwaps ?? false,
       );
     }
     return const ImageHeaderInspection.invalid(mime);
@@ -2236,7 +3038,7 @@ class HanassikStore extends ChangeNotifier {
       if (raw.length <= maxIdLength * 2) {
         final sanitized = _sanitizeBoundedText(
           raw,
-          maxIdLength + 1,
+          maxIdLength + 2,
           allowNewlines: false,
         );
         if (sanitized.length <= maxIdLength) {
@@ -2259,8 +3061,9 @@ class HanassikStore extends ChangeNotifier {
 
   static _StorageItem<String>? _normalizeRequiredText(
     Object? raw,
-    int maxLength,
-  ) {
+    int maxLength, {
+    bool allowNewlines = false,
+  }) {
     if (raw is! String) {
       return null;
     }
@@ -2268,7 +3071,7 @@ class HanassikStore extends ChangeNotifier {
     final limited = _sanitizeBoundedText(
       raw,
       maxLength,
-      allowNewlines: false,
+      allowNewlines: allowNewlines,
     );
     if (limited.isEmpty) {
       return null;
@@ -2450,6 +3253,25 @@ class HanassikStore extends ChangeNotifier {
     final randomPart = _random.nextInt(0x3fffffff).toRadixString(16);
     return '${DateTime.now().microsecondsSinceEpoch}-$_idSequence-$randomPart';
   }
+}
+
+class HanassikCapacityException implements Exception {
+  const HanassikCapacityException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+class _PendingRecoveryWrite {
+  const _PendingRecoveryWrite({
+    required this.delta,
+    required this.write,
+  });
+
+  final int delta;
+  final Future<void> Function() write;
 }
 
 class _GifSubBlockResult {
