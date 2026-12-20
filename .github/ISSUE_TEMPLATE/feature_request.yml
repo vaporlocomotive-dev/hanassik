@@ -1,0 +1,19 @@
+name: Feature request
+description: Suggest an improvement or new capability for Hanassik
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Describe the workflow problem you are trying to solve in this Android-first, local-first MVP.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior or change you have in mind, including any tradeoffs or scope notes.
+    validations:
+      required: true

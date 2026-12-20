@@ -1,4 +1,6 @@
-# Hanassik
+# Hanassik (하나씩)
+
+[![Check](https://github.com/vaporlocomotive-dev/hanassik/actions/workflows/check.yml/badge.svg)](https://github.com/vaporlocomotive-dev/hanassik/actions/workflows/check.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-2F6B4F.svg)](LICENSE)
 
 하나씩은 IT 헬프데스크 담당자 한 명이 Android 기기에서 요청을 접수하고,
 체크리스트로 처리하며, 직원과 IT 자산 및 지원 이력을 관리하는 로컬 우선
@@ -100,6 +102,8 @@ Flutter 웹은 브라우저에서 화면을 확인하는 용도입니다. 웹의
 `frame-ancestors`, `Referrer-Policy`, `Permissions-Policy` 등의 보안 헤더를
 호스팅 계층에서 설정하세요.
 
+보안 정책과 취약점 비공개 제보 절차는 [SECURITY.md](SECURITY.md)를 참고하세요.
+
 ## 프로젝트 구조
 
 - `lib/models.dart`: 템플릿, 업무, 우선순위, 첨부파일, 장애 기록 모델
@@ -199,6 +203,12 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory build/web
 Then open `http://127.0.0.1:3000/` and inspect the visible rendering and
 browser console. Flutter web may not expose useful app text through the browser
 accessibility tree.
+
+## Contributing
+
+Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and
+follow our [Code of Conduct](CODE_OF_CONDUCT.md) before opening an issue or pull
+request.
 
 ## License
 

@@ -2524,14 +2524,14 @@ void main() {
       0, 0, 0, 0,
     ]);
     final invalidSmallBoxHeic = Uint8List.fromList([
-      0, 0, 0, 8, // invalid boxSize in 2..11
+      0, 0, 0, 8, // invalid boxSize in 2..15
       ...ascii.encode('ftypheic'),
       0, 0, 0, 0,
     ]);
     final invalidExtendedSizeHeic = Uint8List.fromList([
       0, 0, 0, 1,
       ...ascii.encode('ftyp'),
-      0, 0, 0, 0, 0, 0, 0, 16, // < 20
+      0, 0, 0, 0, 0, 0, 0, 16, // < 24
       ...ascii.encode('heic'),
     ]);
 
@@ -2618,6 +2618,186 @@ void main() {
       reloaded.runs.single.attachments.map((a) => a.id),
       ['legacy-heic', 'legacy-mif1', 'legacy-ext64'],
     );
+  });
+
+  test(
+      'load rejects legacy HEIC boxes with truncated minor_version or non-zero sizeHigh',
+      () async {
+    final truncated12ByteStandard = Uint8List.fromList([
+      0,
+      0,
+      0,
+      12,
+      ...ascii.encode('ftypheic'),
+    ]);
+    final paddedBoxSize12 = Uint8List.fromList([
+      0,
+      0,
+      0,
+      12,
+      ...ascii.encode('ftypheic'),
+      0,
+      0,
+      0,
+      0,
+    ]);
+    final truncated20ByteExtended = Uint8List.fromList([
+      0,
+      0,
+      0,
+      1,
+      ...ascii.encode('ftyp'),
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      20,
+      ...ascii.encode('heic'),
+    ]);
+    final paddedExtendedSize20 = Uint8List.fromList([
+      0,
+      0,
+      0,
+      1,
+      ...ascii.encode('ftyp'),
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      20,
+      ...ascii.encode('heic'),
+      0,
+      0,
+      0,
+      0,
+    ]);
+    final nonZeroSizeHigh = Uint8List.fromList([
+      0,
+      0,
+      0,
+      1,
+      ...ascii.encode('ftyp'),
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      24,
+      ...ascii.encode('heic'),
+      0,
+      0,
+      0,
+      0,
+    ]);
+
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': true,
+      _templatesKey: '[]',
+      _runsKey: jsonEncode([
+        {
+          'id': 'heic-truncated-minor-run',
+          'title': '레거시 HEIC 검증',
+          'templateTitle': '레거시 HEIC 검증',
+          'note': '',
+          'steps': ['확인'],
+          'checked': [false],
+          'startedAt': '2026-06-24T00:00:00.000Z',
+          'attachments': [
+            {
+              'id': 'trunc-12',
+              'name': 'trunc12.heic',
+              'dataBase64': base64Encode(truncated12ByteStandard),
+              'mimeType': 'image/heic',
+            },
+            {
+              'id': 'box-size-12',
+              'name': 'boxsize12.heic',
+              'dataBase64': base64Encode(paddedBoxSize12),
+              'mimeType': 'image/heic',
+            },
+            {
+              'id': 'trunc-ext-20',
+              'name': 'truncext20.heic',
+              'dataBase64': base64Encode(truncated20ByteExtended),
+              'mimeType': 'image/heic',
+            },
+            {
+              'id': 'ext-size-20',
+              'name': 'extsize20.heic',
+              'dataBase64': base64Encode(paddedExtendedSize20),
+              'mimeType': 'image/heic',
+            },
+            {
+              'id': 'nonzero-size-high',
+              'name': 'sizehigh.heic',
+              'dataBase64': base64Encode(nonZeroSizeHigh),
+              'mimeType': 'image/heic',
+            },
+          ],
+        },
+      ]),
+    });
+
+    final store = await HanassikStore.load();
+
+    expect(store.recoveredFromStorage, isTrue);
+    expect(store.runs.single.attachments, isEmpty);
+  });
+
+  test('load enforces the 32 compatible-brand scan cap for legacy HEIC',
+      () async {
+    final heicAt32ndCompat = _minimalIsoBmffHeic(
+      majorBrand: 'iso6',
+      compatibleBrands: [...List.filled(31, 'iso6'), 'heic'],
+    );
+    final heicAt33rdCompat = _minimalIsoBmffHeic(
+      majorBrand: 'iso6',
+      compatibleBrands: [...List.filled(32, 'iso6'), 'heic'],
+    );
+
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': true,
+      _templatesKey: '[]',
+      _runsKey: jsonEncode([
+        {
+          'id': 'heic-compat-cap-run',
+          'title': '레거시 HEIC 브랜드 제한',
+          'templateTitle': '레거시 HEIC 브랜드 제한',
+          'note': '',
+          'steps': ['확인'],
+          'checked': [false],
+          'startedAt': '2026-06-24T00:00:00.000Z',
+          'attachments': [
+            {
+              'id': 'compat-32',
+              'name': 'compat32.heic',
+              'dataBase64': base64Encode(heicAt32ndCompat),
+              'mimeType': 'image/heic',
+            },
+            {
+              'id': 'compat-33',
+              'name': 'compat33.heic',
+              'dataBase64': base64Encode(heicAt33rdCompat),
+              'mimeType': 'image/heic',
+            },
+          ],
+        },
+      ]),
+    });
+
+    final store = await HanassikStore.load();
+
+    expect(store.recoveredFromStorage, isTrue);
+    expect(store.runs.single.attachments.map((a) => a.id), ['compat-32']);
+    expect(store.runs.single.attachments.single.mimeType, isNull);
   });
 
   test('inspectImageBytes accepts WebP VP8X with odd final top-level chunk',
