@@ -114,6 +114,8 @@ class HanassikStore extends ChangeNotifier {
   static const _maxReferenceLength = 128;
   static const maxBackupBytes = 64 * 1024 * 1024;
   static const maxStorageJsonDepth = 16;
+  static const maxBackupJsonTokens = 200000;
+  static const maxStorageJsonTokens = 250000;
   static const maxTemplatesStorageLength = 4 * 1024 * 1024;
   static const maxRunsStorageLength = 48 * 1024 * 1024;
   static const maxOperationsStorageLength = 8 * 1024 * 1024;
@@ -441,7 +443,11 @@ class HanassikStore extends ChangeNotifier {
         } on FormatException {
           throw invalid;
         }
-        if (_exceedsJsonDepth(decodedText, maxStorageJsonDepth)) {
+        if (_exceedsJsonComplexity(
+          decodedText,
+          maxDepth: maxStorageJsonDepth,
+          maxTokens: maxBackupJsonTokens,
+        )) {
           throw invalid;
         }
         final Map<String, dynamic>? backup;
@@ -1545,7 +1551,12 @@ class HanassikStore extends ChangeNotifier {
   }
 
   static List<dynamic>? _decodeList(String raw, {required int maxLength}) {
-    if (raw.length > maxLength || _exceedsJsonDepth(raw, maxStorageJsonDepth)) {
+    if (raw.length > maxLength ||
+        _exceedsJsonComplexity(
+          raw,
+          maxDepth: maxStorageJsonDepth,
+          maxTokens: maxStorageJsonTokens,
+        )) {
       return null;
     }
 
@@ -1563,8 +1574,13 @@ class HanassikStore extends ChangeNotifier {
     return null;
   }
 
-  static bool _exceedsJsonDepth(String raw, int maxDepth) {
+  static bool _exceedsJsonComplexity(
+    String raw, {
+    required int maxDepth,
+    required int maxTokens,
+  }) {
     var depth = 0;
+    var tokens = 0;
     var inString = false;
     var escaped = false;
     for (var i = 0; i < raw.length; i++) {
@@ -1583,7 +1599,13 @@ class HanassikStore extends ChangeNotifier {
         inString = true;
       } else if (code == 0x5B || code == 0x7B) {
         depth++;
-        if (depth > maxDepth) {
+        tokens++;
+        if (depth > maxDepth || tokens > maxTokens) {
+          return true;
+        }
+      } else if (code == 0x2C || code == 0x3A) {
+        tokens++;
+        if (tokens > maxTokens) {
           return true;
         }
       } else if (code == 0x5D || code == 0x7D) {

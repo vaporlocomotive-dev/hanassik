@@ -542,9 +542,10 @@ extension OperationsStore on HanassikStore {
     final raw = stored.value;
     if (raw == null) return false;
     if (raw.length > HanassikStore.maxOperationsStorageLength ||
-        HanassikStore._exceedsJsonDepth(
+        HanassikStore._exceedsJsonComplexity(
           raw,
-          HanassikStore.maxStorageJsonDepth,
+          maxDepth: HanassikStore.maxStorageJsonDepth,
+          maxTokens: HanassikStore.maxStorageJsonTokens,
         )) {
       _operations = const _OperationsData();
       return true;
