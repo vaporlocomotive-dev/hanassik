@@ -1,0 +1,224 @@
+// ignore: deprecated_member_use
+import 'package:flutter/cupertino.dart';
+
+import 'hanassik_store.dart';
+import 'models.dart';
+
+class TroubleshootingSection extends StatefulWidget {
+  const TroubleshootingSection({
+    super.key,
+    required this.run,
+    required this.onAdd,
+  });
+
+  final WorkRun run;
+  final Future<void> Function(TroubleshootingStage stage, String text) onAdd;
+
+  @override
+  State<TroubleshootingSection> createState() => _TroubleshootingSectionState();
+}
+
+class _TroubleshootingSectionState extends State<TroubleshootingSection> {
+  final _textController = TextEditingController();
+  TroubleshootingStage _stage = TroubleshootingStage.symptom;
+  bool _editing = false;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _textController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final entries = widget.run.troubleshooting;
+    final canAdd = entries.length < HanassikStore.maxTroubleshootingEntries;
+    final textStyle = CupertinoTheme.of(context).textTheme.textStyle;
+    final caption = textStyle.copyWith(
+      fontSize: 13,
+      color: CupertinoColors.secondaryLabel.resolveFrom(context),
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '트러블슈팅 기록',
+                style: textStyle.copyWith(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            if (canAdd && !_editing)
+              CupertinoButton(
+                key: const ValueKey('troubleshooting_add'),
+                minimumSize: const Size.square(48),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                onPressed: () => setState(() => _editing = true),
+                child: const Text('기록 추가'),
+              ),
+          ],
+        ),
+        if (_editing && canAdd) ...[
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: CupertinoSlidingSegmentedControl<TroubleshootingStage>(
+              groupValue: _stage,
+              children: {
+                for (final stage in TroubleshootingStage.values)
+                  stage: SizedBox(
+                    height: 48,
+                    child: Center(child: Text(stage.label)),
+                  ),
+              },
+              onValueChanged: (stage) {
+                if (stage != null && !_saving) {
+                  setState(() => _stage = stage);
+                }
+              },
+            ),
+          ),
+          const SizedBox(height: 8),
+          CupertinoTextField(
+            key: const ValueKey('troubleshooting_text'),
+            controller: _textController,
+            enabled: !_saving,
+            placeholder: '기록 내용',
+            minLines: 2,
+            maxLines: 4,
+            maxLength: HanassikStore.maxTroubleshootingTextLength,
+            padding: const EdgeInsets.all(12),
+            onChanged: (_) {
+              if (_error != null) setState(() => _error = null);
+            },
+          ),
+          if (_error case final message?)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(
+                  message,
+                  style: caption.copyWith(
+                    color: CupertinoColors.systemRed.resolveFrom(context),
+                  ),
+                ),
+              ),
+            ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerRight,
+            child: Wrap(
+              spacing: 8,
+              children: [
+                CupertinoButton(
+                  minimumSize: const Size.square(48),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  onPressed: _saving ? null : () => setState(_closeEditor),
+                  child: const Text('취소'),
+                ),
+                CupertinoButton.filled(
+                  key: const ValueKey('troubleshooting_save'),
+                  minimumSize: const Size.square(48),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  onPressed: _saving ? null : _save,
+                  child: _saving
+                      ? Semantics(
+                          label: '기록 저장 중',
+                          child: const CupertinoActivityIndicator(),
+                        )
+                      : const Text('기록 저장'),
+                ),
+              ],
+            ),
+          ),
+        ],
+        if (!canAdd)
+          Text(
+            '기록은 업무당 최대 ${HanassikStore.maxTroubleshootingEntries}개까지 추가할 수 있습니다.',
+            style: caption,
+          ),
+        for (final entry in entries)
+          Padding(
+            key: ValueKey(entry.id),
+            padding: const EdgeInsets.only(top: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${entry.stage.label} · ${_formatLocalTime(entry.at)}',
+                  style: caption,
+                ),
+                const SizedBox(height: 3),
+                Text(entry.text, style: textStyle.copyWith(fontSize: 15)),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+
+    final text = _textController.text.trim();
+    if (text.isEmpty) {
+      setState(() => _error = '기록 내용을 입력하세요.');
+      return;
+    }
+    if (text.length > HanassikStore.maxTroubleshootingTextLength) {
+      setState(() {
+        _error =
+            '기록은 ${HanassikStore.maxTroubleshootingTextLength}자까지 입력할 수 있습니다.';
+      });
+      return;
+    }
+
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    String? errorMessage;
+    try {
+      await widget.onAdd(_stage, text);
+    } on OperationsException catch (error) {
+      errorMessage = error.message;
+    } on HanassikCapacityException catch (error) {
+      errorMessage = error.message;
+    } on Object {
+      errorMessage = '기록을 저장하지 못했습니다.';
+    }
+    if (!mounted) return;
+
+    setState(() {
+      _saving = false;
+      if (errorMessage == null) {
+        _closeEditor();
+      } else {
+        _error = errorMessage;
+      }
+    });
+  }
+
+  void _closeEditor() {
+    _editing = false;
+    _stage = TroubleshootingStage.symptom;
+    _error = null;
+    _textController.clear();
+  }
+
+  String _formatLocalTime(DateTime value) {
+    String twoDigits(int number) => number.toString().padLeft(2, '0');
+
+    final date = value.toLocal();
+    return '${date.year}.${twoDigits(date.month)}.${twoDigits(date.day)} '
+        '${twoDigits(date.hour)}:${twoDigits(date.minute)}';
+  }
+}

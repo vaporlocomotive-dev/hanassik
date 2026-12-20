@@ -147,6 +147,74 @@ class WorkAttachment {
   }
 }
 
+enum RunPriority {
+  low('낮음'),
+  normal('보통'),
+  high('높음'),
+  urgent('긴급');
+
+  const RunPriority(this.label);
+
+  final String label;
+
+  static RunPriority fromStored(Object? value) => values.firstWhere(
+        (priority) => priority.name == value,
+        orElse: () => normal,
+      );
+}
+
+enum TroubleshootingStage {
+  symptom('증상'),
+  diagnosis('진단'),
+  action('조치'),
+  outcome('결과');
+
+  const TroubleshootingStage(this.label);
+
+  final String label;
+}
+
+class TroubleshootingEntry {
+  const TroubleshootingEntry({
+    required this.id,
+    required this.stage,
+    required this.text,
+    required this.at,
+  });
+
+  final String id;
+  final TroubleshootingStage stage;
+  final String text;
+  final DateTime at;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'stage': stage.name,
+        'text': text,
+        'at': at.toUtc().toIso8601String(),
+      };
+
+  static TroubleshootingEntry? tryFromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final mapped = <String, dynamic>{};
+    for (final entry in raw.entries) {
+      final key = entry.key;
+      if (key is! String) return null;
+      mapped[key] = entry.value;
+    }
+    final id = _readNullableString(mapped['id']);
+    final text = _readNullableString(mapped['text']);
+    final at = DateTime.tryParse(_readString(mapped['at']));
+    if (id == null || text == null || at == null) return null;
+    for (final stage in TroubleshootingStage.values) {
+      if (stage.name == mapped['stage']) {
+        return TroubleshootingEntry(id: id, stage: stage, text: text, at: at);
+      }
+    }
+    return null;
+  }
+}
+
 class WorkRun {
   WorkRun({
     required this.id,
@@ -156,19 +224,38 @@ class WorkRun {
     required List<bool> checked,
     required this.startedAt,
     List<WorkAttachment> attachments = const [],
+    List<TroubleshootingEntry> troubleshooting = const [],
     this.note = '',
+    this.ticketId = '',
+    this.requester = '',
+    this.asset = '',
+    this.staffId,
+    this.assetId,
+    this.priority = RunPriority.normal,
+    bool isWaiting = false,
     this.endedAt,
-  })  : steps = List<String>.unmodifiable(steps),
+  })  : _isWaiting = isWaiting,
+        steps = List<String>.unmodifiable(steps),
         checked = List<bool>.unmodifiable(_fitChecked(checked, steps.length)),
-        attachments = List<WorkAttachment>.unmodifiable(attachments);
+        attachments = List<WorkAttachment>.unmodifiable(attachments),
+        troubleshooting =
+            List<TroubleshootingEntry>.unmodifiable(troubleshooting);
 
   final String id;
   final String title;
   final String templateTitle;
   final String note;
+  final String ticketId;
+  final String requester;
+  final String asset;
+  final String? staffId;
+  final String? assetId;
+  final RunPriority priority;
+  final bool _isWaiting;
   final List<String> steps;
   final List<bool> checked;
   final List<WorkAttachment> attachments;
+  final List<TroubleshootingEntry> troubleshooting;
   final DateTime startedAt;
   final DateTime? endedAt;
 
@@ -205,11 +292,25 @@ class WorkRun {
 
   bool get isDone => steps.isNotEmpty && completedCount == steps.length;
 
+  bool get isWaiting => _isWaiting && !isDone;
+
+  String get statusLabel => isDone ? '완료' : (isWaiting ? '대기' : '진행 중');
+
   WorkRun copyWith({
     String? title,
     String? note,
+    String? ticketId,
+    String? requester,
+    String? asset,
+    String? staffId,
+    String? assetId,
+    bool clearStaffLink = false,
+    bool clearAssetLink = false,
+    RunPriority? priority,
+    bool? isWaiting,
     List<bool>? checked,
     List<WorkAttachment>? attachments,
+    List<TroubleshootingEntry>? troubleshooting,
     DateTime? endedAt,
     bool clearEndedAt = false,
   }) {
@@ -218,9 +319,17 @@ class WorkRun {
       title: title ?? this.title,
       templateTitle: templateTitle,
       note: note ?? this.note,
+      ticketId: ticketId ?? this.ticketId,
+      requester: requester ?? this.requester,
+      asset: asset ?? this.asset,
+      staffId: clearStaffLink ? null : staffId ?? this.staffId,
+      assetId: clearAssetLink ? null : assetId ?? this.assetId,
+      priority: priority ?? this.priority,
+      isWaiting: isWaiting ?? this.isWaiting,
       steps: steps,
       checked: checked ?? this.checked,
       attachments: attachments ?? this.attachments,
+      troubleshooting: troubleshooting ?? this.troubleshooting,
       startedAt: startedAt,
       endedAt: clearEndedAt ? null : endedAt ?? this.endedAt,
     );
@@ -232,12 +341,22 @@ class WorkRun {
       'title': title,
       'templateTitle': templateTitle,
       'note': note,
+      'ticketId': ticketId,
+      'requester': requester,
+      'asset': asset,
+      if (staffId != null) 'staffId': staffId,
+      if (assetId != null) 'assetId': assetId,
+      'priority': priority.name,
+      'isWaiting': isWaiting,
       'steps': steps,
       'checked': checked,
       'attachments':
           attachments.map((attachment) => attachment.toJson()).toList(),
-      'startedAt': startedAt.toIso8601String(),
-      'endedAt': endedAt?.toIso8601String(),
+      if (troubleshooting.isNotEmpty)
+        'troubleshooting':
+            troubleshooting.map((entry) => entry.toJson()).toList(),
+      'startedAt': startedAt.toUtc().toIso8601String(),
+      'endedAt': endedAt?.toUtc().toIso8601String(),
     };
   }
 
@@ -265,9 +384,21 @@ class WorkRun {
       title: title.isEmpty ? templateTitle : title,
       templateTitle: templateTitle,
       note: _readString(json['note']),
+      ticketId: _readString(json['ticketId']),
+      requester: _readString(json['requester']),
+      asset: _readString(json['asset']),
+      staffId: _readNullableString(json['staffId']),
+      assetId: _readNullableString(json['assetId']),
+      priority: RunPriority.fromStored(json['priority']),
+      isWaiting: json['isWaiting'] == true,
       steps: steps,
       checked: checked,
       attachments: _readAttachmentList(json['attachments']),
+      troubleshooting: switch (json['troubleshooting']) {
+        final List entries =>
+          entries.map(TroubleshootingEntry.tryFromJson).nonNulls.toList(),
+        _ => const [],
+      },
       startedAt: startedAt,
       endedAt: endedAt,
     );

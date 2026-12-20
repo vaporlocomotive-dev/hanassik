@@ -1,27 +1,30 @@
 # Hanassik Project - AI Assistant Guidelines
 
-Welcome! You are assisting with the **Hanassik** project, an Android-first Flutter MVP for saving repeatable work sequences as templates, starting checklist runs, and checking off steps. 
-These rules are designed to help you (Gemini, Claude, GPT, or Codex) maintain consistency and quality in this codebase.
+Welcome! You are assisting with the **Hanassik** project, an Android-first Flutter MVP for saving repeatable work sequences as templates, starting checklist runs, checking off steps, and tracking employees, IT assets, and troubleshooting logs.
+Read `.agents/AGENTS.md` for full constraints and handoff notes.
 
 ## 1. Project Overview & Tech Stack
-- **Framework**: Flutter (Dart >= 3.5.0)
+- **Framework**: Flutter (Dart >= 3.5.0; CI pinned to Flutter 3.50.3 in `mise.toml`).
 - **Target Platform**: Android-first (Mobile UI constraints apply).
-- **State & Data**: `shared_preferences` for local-first, offline storage. No heavy state management libraries (e.g., Bloc, Riverpod) are currently used. Rely on standard `setState` or simple controllers.
-- **Environment Management**: `mise` is used for tool versions (Flutter, Java, Android SDK).
+- **State & Data**: `shared_preferences` for local-first, offline storage. State is owned by `HanassikStore` (`ChangeNotifier`), sharing its serial write queue with `operations_store.dart`. Do not introduce heavy state management libraries (Bloc, Riverpod, Redux) without explicit approval.
+- **Environment Management**: `mise` is used for tool versions (Flutter, Java, Android SDK, Gradle, `gh`).
 
 ## 2. Code Architecture & Core Files
-- `lib/main.dart`: App entry point. Handles Material 3 configuration, routing, and Light/Dark theme (System mode).
-- `lib/models.dart`: Contains `WorkTemplate` (templates) and `WorkRun` (active checklist runs) data classes, along with their JSON serialization logic.
-- `lib/hanassik_store.dart`: Handles read/write operations to local storage using `shared_preferences`.
-- `lib/home_screen.dart`: The main UI component containing the list of templates, runs, and the `AddTemplateSheet` (which uses `ReorderableListView` for drag-and-drop).
+- `lib/main.dart`: App entry point. Configures `CupertinoApp`, localizations, and paired light/dark `CupertinoDynamicColor` theme.
+- `lib/models.dart`: `WorkTemplate`, `WorkAttachment`, `RunPriority`, `TroubleshootingStage`, `TroubleshootingEntry`, and `WorkRun`.
+- `lib/operations_models.dart`: `SupportStaff`, `AssetRecord`, and `AssetEvent`.
+- `lib/helpdesk_templates.dart`: 10 built-in IT helpdesk templates.
+- `lib/attachment_guard.dart`, `lib/attachment_fs_io.dart`, `lib/attachment_fs_stub.dart`: Filename sanitization, bounded stream reads, picker cache boundary checks, and cleanup.
+- `lib/hanassik_store.dart`, `lib/operations_store.dart`: Local persistence, recovery, backup v2 import/export, and serialized mutations.
+- `lib/home_screen.dart`, `lib/operations_view.dart`, `lib/troubleshooting_view.dart`: Cupertino UI tabs, sheets, asset register, and troubleshooting editor.
 
 ## 3. Coding Conventions & Best Practices
-- **UI/UX**: Strictly follow Material 3 design guidelines. Use the primary seed color `0xFF2F6B4F`. Ensure components are responsive and finger-friendly for Android screens.
-- **Keys**: When dealing with lists of mutable items (like `TextEditingController`s in `ReorderableListView`), always use `ObjectKey(controller)` rather than `ValueKey` to prevent state loss.
-- **Null Safety**: Strict Dart null safety is enforced. Never use `!` unless you are 100% certain. Prefer safe unwrapping.
-- **Data Privacy**: This is a local-first MVP. Do not implement any network calls, cloud syncing, or remote logging without explicit user instruction.
-- **Dependencies**: Do not add third-party dependencies to `pubspec.yaml` unless absolutely necessary for MVP functionality.
+- **UI/UX**: Use Cupertino widgets and styling with brand green `0xFF2F6B4F` (light) / `0xFF78CDA2` (dark). Resolve colors with `CupertinoDynamicColor` so light and dark modes stay legible. Keep interactive targets at least 48 logical pixels (`minimumSize: const Size.square(48)`).
+- **Keys**: When dealing with lists of mutable items (like `TextEditingController`s in `SliverReorderableList`), always use `ObjectKey(controller)` and defer controller disposal until after unmount.
+- **Null Safety**: Strict Dart null safety is enforced. Avoid `!` unless guaranteed.
+- **Data Privacy & Security**: Local-first MVP with `android:allowBackup="false"` and `data_extraction_rules.xml`. Keep picker cache boundary checks and cleanup in `finally`. Do not add network calls, cloud sync, or remote logging without explicit user instruction.
+- **Dependencies**: Keep dependencies minimal.
 
 ## 4. Development Workflow
-- When writing tests or analyzing, use `mise run check` or `flutter analyze`.
-- For building, refer to `mise run build:android:debug`.
+- Use `mise run check` (`dart format --set-exit-if-changed lib test`, `flutter analyze`, `flutter test`).
+- For building, refer to `mise run build:android:debug` (release builds require untracked `android/key.properties`).
