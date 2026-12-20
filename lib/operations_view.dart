@@ -335,10 +335,17 @@ void _openAsset(
           ];
         }
         final assignee = store.staffById(asset.assignedStaffId);
-        final events = store.assetEvents
+        final assetEvents = store.assetEvents
             .where((event) => event.assetId == id)
-            .toList()
-          ..sort((first, second) => second.at.compareTo(first.at));
+            .toList(growable: false);
+        final eventOrder = [
+          for (var index = assetEvents.length - 1; index >= 0; index--) index,
+        ]..sort((first, second) {
+            final byTime =
+                assetEvents[second].at.compareTo(assetEvents[first].at);
+            return byTime != 0 ? byTime : second.compareTo(first);
+          });
+        final events = [for (final index in eventOrder) assetEvents[index]];
         return [
           CupertinoListSection.insetGrouped(
             children: [
@@ -677,6 +684,7 @@ class _RecordEditorState extends State<_RecordEditor> {
                       prefix: Text(field.label),
                       placeholder: field.mandatory ? '필수' : null,
                       initialValue: field.initial,
+                      enabled: !_saving,
                       maxLength: field.limit,
                       maxLines: field.key == 'note' ? 4 : 1,
                       minLines: 1,
@@ -690,59 +698,65 @@ class _RecordEditorState extends State<_RecordEditor> {
                   if (relatedWork.isNotEmpty)
                     _action(
                       '관련 업무 · $relatedLabel',
-                      () async {
-                        final id = await _choose(
-                          context,
-                          '관련 업무 선택',
-                          [
-                            const ('', '연결 안 함'),
-                            for (final run in relatedWork.entries)
-                              (run.key, run.value),
-                          ],
-                        );
-                        if (!mounted || id == null) return;
-                        setState(() {
-                          if (id.isEmpty) {
-                            _values.remove('runId');
-                          } else {
-                            _values['runId'] = id;
-                          }
-                        });
-                      },
+                      _saving
+                          ? null
+                          : () async {
+                              final id = await _choose(
+                                context,
+                                '관련 업무 선택',
+                                [
+                                  const ('', '연결 안 함'),
+                                  for (final run in relatedWork.entries)
+                                    (run.key, run.value),
+                                ],
+                              );
+                              if (!mounted || id == null) return;
+                              setState(() {
+                                if (id.isEmpty) {
+                                  _values.remove('runId');
+                                } else {
+                                  _values['runId'] = id;
+                                }
+                              });
+                            },
                     ),
                   if (location != null)
                     _action(
                       '근무 형태 · ${_locationLabel(location)}',
-                      () async {
-                        final value = await _choose(
-                          context,
-                          '근무 형태',
-                          [
-                            for (final option in WorkLocation.values)
-                              (option, _locationLabel(option)),
-                          ],
-                        );
-                        if (mounted && value != null) {
-                          setState(() => _location = value);
-                        }
-                      },
+                      _saving
+                          ? null
+                          : () async {
+                              final value = await _choose(
+                                context,
+                                '근무 형태',
+                                [
+                                  for (final option in WorkLocation.values)
+                                    (option, _locationLabel(option)),
+                                ],
+                              );
+                              if (mounted && value != null) {
+                                setState(() => _location = value);
+                              }
+                            },
                     ),
                   if (status != null)
                     _action(
                       '재직 상태 · ${_staffStatusLabel(status)}',
-                      () async {
-                        final value = await _choose(
-                          context,
-                          '재직 상태',
-                          [
-                            for (final option in StaffStatus.values)
-                              (option, _staffStatusLabel(option)),
-                          ],
-                        );
-                        if (mounted && value != null) {
-                          setState(() => _status = value);
-                        }
-                      },
+                      _saving
+                          ? null
+                          : () async {
+                              final value = await _choose(
+                                context,
+                                '재직 상태',
+                                [
+                                  for (final option in StaffStatus.values)
+                                    (option, _staffStatusLabel(option)),
+                                ],
+                              );
+                              if (mounted && value != null) {
+                                setState(() => _status = value);
+                              }
+                            },
                     ),
                 ],
               ),
@@ -1093,16 +1107,22 @@ Widget _info(String label, String value) {
   );
 }
 
-Widget _action(String label, VoidCallback perform, {bool destructive = false}) {
+Widget _action(
+  String label,
+  VoidCallback? perform, {
+  bool destructive = false,
+}) {
   return CupertinoListTile.notched(
     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
     title: Builder(
       builder: (context) => Text(
         label,
         style: TextStyle(
-          color: destructive
-              ? CupertinoColors.systemRed.resolveFrom(context)
-              : CupertinoTheme.of(context).primaryColor,
+          color: perform == null
+              ? CupertinoColors.inactiveGray.resolveFrom(context)
+              : destructive
+                  ? CupertinoColors.systemRed.resolveFrom(context)
+                  : CupertinoTheme.of(context).primaryColor,
         ),
       ),
     ),

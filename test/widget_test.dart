@@ -2717,6 +2717,67 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     }
   });
+
+  testWidgets(
+      'template and run sheets reject surrogate pairs exceeding UTF-16 limit instead of silently truncating',
+      (tester) async {
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+
+    // 78 ASCII chars + 2 emojis = 80 grapheme clusters (passes maxLength: 80
+    // input formatter), but 82 UTF-16 code units (> maxTitleLength: 80).
+    final overTitle = '${'a' * 78}😀😀';
+    expect(overTitle.length, HanassikStore.maxTitleLength + 2);
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: CupertinoPageScaffold(
+          child: AddTemplateSheet(store: store),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const Key('template_title_field')),
+      overTitle,
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('template_step_field_0')),
+      '단계 1',
+    );
+    await tester.pumpAndSettle();
+
+    final countBefore = store.templates.length;
+    await _tapVisible(tester, find.byKey(const Key('save_template_button')));
+
+    expect(
+      find.text('템플릿 이름은 ${HanassikStore.maxTitleLength}자까지 입력할 수 있습니다.'),
+      findsOneWidget,
+    );
+    expect(store.templates.length, countBefore);
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: CupertinoPageScaffold(
+          child: StartRunSheet(
+            store: store,
+            template: store.templates.first,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await _enterRunField(tester, 'run_title_field', overTitle);
+    await _tapVisible(tester, find.byKey(const Key('save_run_details_button')));
+
+    expect(
+      find.text('업무 제목은 ${HanassikStore.maxTitleLength}자까지 입력할 수 있습니다.'),
+      findsOneWidget,
+    );
+    expect(store.runs, isEmpty);
+  });
 }
 
 Future<void> _enterRunField(

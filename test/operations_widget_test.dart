@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 // ignore: deprecated_member_use
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -343,6 +346,167 @@ void main() {
     expect(startedStaffId, departedStaff.id);
     expect(find.text('IT 자산 정보'), findsNothing);
   });
+
+  testWidgets('orders asset history newest-first even when timestamps tie',
+      (tester) async {
+    const sameTime = '2026-06-24T09:00:00.000Z';
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': true,
+      'hanassik.templates': '[]',
+      'hanassik.operations': jsonEncode({
+        'staff': [
+          {
+            'id': 'staff-tie',
+            'code': 'IT-500',
+            'name': '동시각직원',
+            'team': '',
+            'location': 'office',
+            'status': 'active',
+            'note': '',
+          },
+        ],
+        'assets': [
+          {
+            'id': 'asset-tie',
+            'tag': 'NB-500',
+            'name': '동시각 노트북',
+            'serial': '',
+            'note': '',
+            'condition': 'inspection',
+            'assignedStaffId': null,
+          },
+        ],
+        'events': [
+          {
+            'id': 'ev-1',
+            'assetId': 'asset-tie',
+            'staffId': null,
+            'runId': null,
+            'kind': 'registered',
+            'at': sameTime,
+            'note': '최초 등록',
+          },
+          {
+            'id': 'ev-2',
+            'assetId': 'asset-tie',
+            'staffId': 'staff-tie',
+            'runId': null,
+            'kind': 'assigned',
+            'at': sameTime,
+            'note': '직원 지급',
+          },
+          {
+            'id': 'ev-3',
+            'assetId': 'asset-tie',
+            'staffId': 'staff-tie',
+            'runId': null,
+            'kind': 'returned',
+            'at': sameTime,
+            'note': '회수 완료',
+          },
+        ],
+      }),
+    });
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+
+    await tester.pumpWidget(CupertinoApp(
+      home: CupertinoPageScaffold(
+        child: SafeArea(
+          child: OperationsView(
+            store: store,
+            onStartWork: (_, {staffId, assetId}) {},
+            onShowWork: ({staffId, assetId}) {},
+          ),
+        ),
+      ),
+    ));
+
+    await _tap(tester, find.text('IT 자산'));
+    await _tap(tester, find.text('동시각 노트북'));
+
+    final returnedTop = tester.getTopLeft(find.textContaining('회수 완료')).dy;
+    final assignedTop = tester.getTopLeft(find.textContaining('직원 지급')).dy;
+    final registeredTop = tester.getTopLeft(find.textContaining('최초 등록')).dy;
+    expect(returnedTop, lessThan(assignedTop));
+    expect(assignedTop, lessThan(registeredTop));
+  });
+
+  testWidgets(
+      'disables selector rows during pending save in operations editor so route pops cleanly',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final inner = await SharedPreferences.getInstance();
+    final completer = Completer<void>();
+    final delayedPrefs = _DelayedSetStringPreferences(inner, completer.future);
+    final store = HanassikStore(delayedPrefs);
+    addTearDown(store.dispose);
+
+    await tester.pumpWidget(CupertinoApp(
+      home: CupertinoPageScaffold(
+        child: SafeArea(
+          child: OperationsView(
+            store: store,
+            onStartWork: (_, {staffId, assetId}) {},
+            onShowWork: ({staffId, assetId}) {},
+          ),
+        ),
+      ),
+    ));
+
+    await _tap(tester, find.text('직원 등록'));
+    await _enterText(tester, _field('code'), 'IT-777');
+    await _enterText(tester, _field('name'), '지연저장');
+
+    final saveButton = find.widgetWithText(CupertinoButton, '저장');
+    await tester.ensureVisible(saveButton);
+    await tester.tap(saveButton);
+    await tester.pump();
+
+    // Tapping a selector row while save is pending must not open an action sheet
+    // that would prevent the editor route from popping when save completes.
+    await tester.tap(find.text('근무 형태 · 출근'));
+    await tester.pump();
+    expect(find.byType(CupertinoActionSheet), findsNothing);
+
+    completer.complete();
+    await tester.pumpAndSettle();
+
+    expect(find.text('직원 등록'), findsOneWidget); // OperationsView button only
+    expect(find.text('근무 형태 · 출근'), findsNothing);
+    expect(find.text('지연저장'), findsOneWidget);
+  });
+}
+
+class _DelayedSetStringPreferences implements SharedPreferences {
+  _DelayedSetStringPreferences(this._inner, this._gate);
+
+  final SharedPreferences _inner;
+  final Future<void> _gate;
+
+  @override
+  Future<bool> setString(String key, String value) async {
+    await _gate;
+    return _inner.setString(key, value);
+  }
+
+  @override
+  Object? get(String key) => _inner.get(key);
+
+  @override
+  String? getString(String key) => _inner.getString(key);
+
+  @override
+  bool? getBool(String key) => _inner.getBool(key);
+
+  @override
+  bool containsKey(String key) => _inner.containsKey(key);
+
+  @override
+  Future<void> reload() => _inner.reload();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 Finder _field(String name) => find.byKey(ValueKey('operations_field_$name'));

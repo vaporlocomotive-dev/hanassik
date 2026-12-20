@@ -23,7 +23,18 @@ class _TroubleshootingSectionState extends State<TroubleshootingSection> {
   TroubleshootingStage _stage = TroubleshootingStage.symptom;
   bool _editing = false;
   bool _saving = false;
+  int _saveGeneration = 0;
   String? _error;
+
+  @override
+  void didUpdateWidget(TroubleshootingSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.run.id != widget.run.id) {
+      _saveGeneration++;
+      _saving = false;
+      _closeEditor();
+    }
+  }
 
   @override
   void dispose() {
@@ -181,6 +192,8 @@ class _TroubleshootingSectionState extends State<TroubleshootingSection> {
       return;
     }
 
+    final generation = ++_saveGeneration;
+    final runId = widget.run.id;
     setState(() {
       _saving = true;
       _error = null;
@@ -195,7 +208,9 @@ class _TroubleshootingSectionState extends State<TroubleshootingSection> {
     } on Object {
       errorMessage = '기록을 저장하지 못했습니다.';
     }
-    if (!mounted) return;
+    if (!mounted || generation != _saveGeneration || widget.run.id != runId) {
+      return;
+    }
 
     setState(() {
       _saving = false;

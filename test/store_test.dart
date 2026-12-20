@@ -3680,6 +3680,106 @@ void main() {
     expect(recovered.assets, isEmpty);
     expect(recovered.assetEvents, isEmpty);
   });
+
+  test(
+      'addTroubleshootingEntry and _normalizeId reject over-length text with whitespace at boundary',
+      () async {
+    final store = await HanassikStore.load();
+    await store.startRun(store.templates.first);
+    final runId = store.runs.single.id;
+
+    final overEntry =
+        '${'가' * HanassikStore.maxTroubleshootingTextLength}  초과내용';
+    await expectLater(
+      store.addTroubleshootingEntry(
+        runId,
+        TroubleshootingStage.symptom,
+        overEntry,
+      ),
+      throwsA(isA<OperationsException>()),
+    );
+    expect(store.runs.single.troubleshooting, isEmpty);
+
+    // Trailing whitespace alone within the limit still succeeds.
+    await store.addTroubleshootingEntry(
+      runId,
+      TroubleshootingStage.symptom,
+      '${'가' * HanassikStore.maxTroubleshootingTextLength}   ',
+    );
+    expect(
+      store.runs.single.troubleshooting.single.text,
+      '가' * HanassikStore.maxTroubleshootingTextLength,
+    );
+
+    // Storage recovery replaces an over-length ID that has whitespace at the
+    // boundary rather than truncating it to maxIdLength.
+    final overId = '${'x' * HanassikStore.maxIdLength}  suffix';
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': true,
+      _templatesKey: jsonEncode([
+        {
+          'id': overId,
+          'title': '경계 ID 템플릿',
+          'steps': ['확인'],
+        },
+      ]),
+    });
+    final recovered = await HanassikStore.load();
+    expect(recovered.recoveredFromStorage, isTrue);
+    expect(
+      recovered.templates.single.id,
+      isNot('x' * HanassikStore.maxIdLength),
+    );
+  });
+
+  test(
+      'completing a run with future startedAt clamps endedAt for clean reload and backup round-trip',
+      () async {
+    final futureStart = DateTime.now().toUtc().add(const Duration(minutes: 10));
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': true,
+      _templatesKey: '[]',
+      _runsKey: jsonEncode([
+        {
+          'id': 'run-clock-skew',
+          'title': '시계 오차 업무',
+          'templateTitle': '시계 오차 업무',
+          'note': '',
+          'ticketId': '',
+          'requester': '',
+          'asset': '',
+          'priority': 'normal',
+          'isWaiting': false,
+          'steps': ['단계 1'],
+          'checked': [false],
+          'attachments': <Object>[],
+          'startedAt': futureStart.toIso8601String(),
+          'endedAt': null,
+        },
+      ]),
+    });
+
+    final store = await HanassikStore.load();
+    expect(store.recoveredFromStorage, isFalse);
+
+    await store.toggleStep('run-clock-skew', 0, true);
+    final completed = store.runs.single;
+    expect(completed.isDone, isTrue);
+    expect(completed.endedAt, isNotNull);
+    expect(completed.endedAt!.isBefore(completed.startedAt), isFalse);
+
+    final reloaded = await HanassikStore.load();
+    expect(reloaded.recoveredFromStorage, isFalse);
+
+    final backup = store.exportBackup();
+    SharedPreferences.setMockInitialValues({});
+    final restored = await HanassikStore.load();
+    expect(
+      await restored.importBackup(backup),
+      (templates: 0, runs: 1, staff: 0, assets: 0),
+    );
+    expect(restored.runs.single.id, 'run-clock-skew');
+  });
 }
 
 class _SpySharedPreferences implements SharedPreferences {

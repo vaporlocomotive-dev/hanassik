@@ -448,4 +448,70 @@ void main() {
     expect(store.staff.single.id, staff.id);
     expect(store.assets.single.id, asset.id);
   });
+
+  test(
+      'rejects over-length operations text with whitespace at boundary instead of truncating',
+      () async {
+    final store = await HanassikStore.load();
+    final overCode = '${'A' * HanassikStore.maxStaffCodeLength}  EXTRA';
+    final overTag = '${'B' * HanassikStore.maxAssetTagLength}  EXTRA';
+    final overNote = '${'C' * HanassikStore.maxOperationsNoteLength}  EXTRA';
+
+    await expectLater(
+      store.saveStaff(code: overCode, name: '홍길동'),
+      throwsA(isA<OperationsException>()),
+    );
+    await expectLater(
+      store.saveAsset(tag: overTag, name: '노트북'),
+      throwsA(isA<OperationsException>()),
+    );
+    final staff = await store.saveStaff(
+      code: '${'A' * HanassikStore.maxStaffCodeLength}   ',
+      name: '정상직원',
+    );
+    final asset = await store.saveAsset(tag: 'PC-BOUNDARY', name: '정상장비');
+    expect(staff.code, 'A' * HanassikStore.maxStaffCodeLength);
+
+    await expectLater(
+      store.assignAsset(asset.id, staff.id, note: overNote),
+      throwsA(isA<OperationsException>()),
+    );
+    expect(store.assets.single.condition, AssetCondition.available);
+
+    // Storage recovery also drops over-length records with boundary whitespace
+    // rather than silently truncating them.
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': true,
+      'hanassik.templates': '[]',
+      'hanassik.operations': jsonEncode({
+        'staff': [
+          {
+            'id': 's-over',
+            'code': overCode,
+            'name': '초과사번',
+            'team': '',
+            'location': 'office',
+            'status': 'active',
+            'note': '',
+          },
+        ],
+        'assets': [
+          {
+            'id': 'a-over',
+            'tag': overTag,
+            'name': '초과태그',
+            'serial': '',
+            'note': '',
+            'condition': 'available',
+            'assignedStaffId': null,
+          },
+        ],
+        'events': <Object>[],
+      }),
+    });
+    final recovered = await HanassikStore.load();
+    expect(recovered.recoveredFromStorage, isTrue);
+    expect(recovered.staff, isEmpty);
+    expect(recovered.assets, isEmpty);
+  });
 }

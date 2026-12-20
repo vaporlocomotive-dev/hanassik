@@ -232,6 +232,90 @@ void main() {
       '스풀러 재시작 후 정상 출력 확인',
     );
   });
+
+  testWidgets(
+      'resets draft editor and ignores stale save completion when run changes',
+      (tester) async {
+    final staleSave = Completer<void>();
+    var activeRun = WorkRun(
+      id: 'run-a',
+      title: '첫 번째 업무',
+      templateTitle: '장애 대응',
+      steps: const ['확인'],
+      checked: const [false],
+      startedAt: DateTime(2026, 11, 25, 9),
+    );
+    final nextRun = WorkRun(
+      id: 'run-b',
+      title: '두 번째 업무',
+      templateTitle: '장애 대응',
+      steps: const ['확인'],
+      checked: const [false],
+      startedAt: DateTime(2026, 11, 25, 10),
+    );
+    late StateSetter rebuildParent;
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: CupertinoPageScaffold(
+          child: StatefulBuilder(
+            builder: (context, setState) {
+              rebuildParent = setState;
+              return ListView(
+                children: [
+                  TroubleshootingSection(
+                    run: activeRun,
+                    onAdd: (_, __) => staleSave.future,
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('troubleshooting_add')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('troubleshooting_text')),
+      '첫 번째 업무 임시 초안',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('troubleshooting_save')));
+    await tester.pump();
+
+    // Switch to another run while the previous save is still in flight.
+    rebuildParent(() => activeRun = nextRun);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('troubleshooting_text')), findsNothing);
+    expect(find.byKey(const ValueKey('troubleshooting_add')), findsOneWidget);
+
+    // Open the editor on run-b and type a new draft; stale error from run-a
+    // must not overwrite run-b's state.
+    await tester.tap(find.byKey(const ValueKey('troubleshooting_add')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('troubleshooting_text')),
+      '두 번째 업무 초안',
+    );
+    await tester.pumpAndSettle();
+
+    staleSave.completeError(StateError('stale failure'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('기록을 저장하지 못했습니다.'), findsNothing);
+    expect(
+      tester
+          .widget<CupertinoTextField>(
+            find.byKey(const ValueKey('troubleshooting_text')),
+          )
+          .controller!
+          .text,
+      '두 번째 업무 초안',
+    );
+  });
 }
 
 String _formatLocalTime(DateTime value) {

@@ -2350,15 +2350,15 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
                   maxLength: HanassikStore.maxTitleLength,
                   textInputAction: TextInputAction.next,
                   validator: (value) {
-                    final text = HanassikStore.sanitizeSingleLineText(
+                    final text = HanassikStore.trySanitizeText(
                       value ?? '',
-                      maxLength: HanassikStore.maxTitleLength + 1,
+                      maxLength: HanassikStore.maxTitleLength,
                     );
+                    if (text == null) {
+                      return '업무 제목은 ${HanassikStore.maxTitleLength}자까지 입력할 수 있습니다.';
+                    }
                     if (text.isEmpty) {
                       return '업무 제목을 입력하세요.';
-                    }
-                    if (text.length > HanassikStore.maxTitleLength) {
-                      return '업무 제목은 ${HanassikStore.maxTitleLength}자까지 입력할 수 있습니다.';
                     }
                     return null;
                   },
@@ -2481,11 +2481,11 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
       maxLength: maxLength,
       textInputAction: TextInputAction.next,
       validator: (value) {
-        final text = HanassikStore.sanitizeSingleLineText(
+        final text = HanassikStore.trySanitizeText(
           value ?? '',
-          maxLength: maxLength + 1,
+          maxLength: maxLength,
         );
-        if (text.length > maxLength) {
+        if (text == null) {
           return '$label는 $maxLength자까지 입력할 수 있습니다.';
         }
         return null;
@@ -2776,15 +2776,15 @@ class _AddTemplateSheetState extends State<AddTemplateSheet> {
                           maxLength: HanassikStore.maxTitleLength,
                           textInputAction: TextInputAction.next,
                           validator: (value) {
-                            final text = HanassikStore.sanitizeSingleLineText(
+                            final text = HanassikStore.trySanitizeText(
                               value ?? '',
-                              maxLength: HanassikStore.maxTitleLength + 1,
+                              maxLength: HanassikStore.maxTitleLength,
                             );
+                            if (text == null) {
+                              return '템플릿 이름은 ${HanassikStore.maxTitleLength}자까지 입력할 수 있습니다.';
+                            }
                             if (text.isEmpty) {
                               return '템플릿 이름을 입력하세요.';
-                            }
-                            if (text.length > HanassikStore.maxTitleLength) {
-                              return '템플릿 이름은 ${HanassikStore.maxTitleLength}자까지 입력할 수 있습니다.';
                             }
                             return null;
                           },
@@ -2858,12 +2858,11 @@ class _AddTemplateSheetState extends State<AddTemplateSheet> {
                                       ? TextInputAction.done
                                       : TextInputAction.next,
                               validator: (value) {
-                                final text =
-                                    HanassikStore.sanitizeSingleLineText(
+                                final text = HanassikStore.trySanitizeText(
                                   value ?? '',
-                                  maxLength: HanassikStore.maxStepLength + 1,
+                                  maxLength: HanassikStore.maxStepLength,
                                 );
-                                if (text.length > HanassikStore.maxStepLength) {
+                                if (text == null) {
                                   return '체크 항목은 ${HanassikStore.maxStepLength}자까지 입력할 수 있습니다.';
                                 }
                                 return null;
@@ -2966,19 +2965,18 @@ class _AddTemplateSheetState extends State<AddTemplateSheet> {
     }
 
     final formValid = _formKey.currentState!.validate();
-    final validatedTitle = HanassikStore.sanitizeSingleLineText(
+    final validatedTitle = HanassikStore.trySanitizeText(
       _titleController.text,
-      maxLength: HanassikStore.maxTitleLength + 1,
+      maxLength: HanassikStore.maxTitleLength,
     );
-    final isTitleInvalid = validatedTitle.isEmpty ||
-        validatedTitle.length > HanassikStore.maxTitleLength;
+    final isTitleInvalid = validatedTitle == null || validatedTitle.isEmpty;
     final hasOverlongStep = _stepControllers.any(
       (controller) =>
-          HanassikStore.sanitizeSingleLineText(
+          HanassikStore.trySanitizeText(
             controller.text,
-            maxLength: HanassikStore.maxStepLength + 1,
-          ).length >
-          HanassikStore.maxStepLength,
+            maxLength: HanassikStore.maxStepLength,
+          ) ==
+          null,
     );
 
     if (!formValid || isTitleInvalid || hasOverlongStep) {
