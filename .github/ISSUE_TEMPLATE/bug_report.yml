@@ -1,0 +1,47 @@
+name: Bug report
+description: Report a bug or unexpected behavior in Hanassik
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Privacy & security notice:** Do not include real passwords, credentials, personal identifiers, private customer data, or unredacted attachments. For security vulnerabilities, use [GitHub Security Advisories](https://github.com/vaporlocomotive-dev/hanassik/security/advisories/new) instead of a public issue.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Briefly describe what happened and what you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Provide minimal steps to reproduce the issue on the latest `main` branch.
+      placeholder: |
+        1. Open ...
+        2. Tap ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Android (device)
+        - Android (emulator)
+        - Web
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: App & OS version
+      placeholder: "e.g., 0.1.2+3 / Android 15 (Pixel 8)"
+    validations:
+      required: false
