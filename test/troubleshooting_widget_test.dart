@@ -1,0 +1,242 @@
+import 'dart:async';
+
+import 'package:flutter/cupertino.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hanassik/hanassik_store.dart';
+import 'package:hanassik/home_screen.dart';
+import 'package:hanassik/models.dart';
+import 'package:hanassik/troubleshooting_view.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  testWidgets('keeps a failed draft and appends the retry to a completed run',
+      (tester) async {
+    final firstSave = Completer<void>();
+    var attempts = 0;
+    var run = WorkRun(
+      id: 'run',
+      title: '프린터 연결 점검',
+      templateTitle: 'PC · 주변기기 장애',
+      steps: const ['동작 확인'],
+      checked: const [true],
+      startedAt: DateTime(2026, 11, 25, 9),
+      endedAt: DateTime(2026, 11, 25, 9, 30),
+      troubleshooting: [
+        TroubleshootingEntry(
+          id: 'symptom',
+          stage: TroubleshootingStage.symptom,
+          text: '인쇄 요청이 대기열에 멈춤',
+          at: DateTime(2026, 11, 25, 9, 10),
+        ),
+      ],
+    );
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: CupertinoPageScaffold(
+          child: StatefulBuilder(
+            builder: (context, setState) => ListView(
+              children: [
+                TroubleshootingSection(
+                  run: run,
+                  onAdd: (stage, text) async {
+                    if (++attempts == 1) await firstSave.future;
+                    setState(() {
+                      run = run.copyWith(troubleshooting: [
+                        ...run.troubleshooting,
+                        TroubleshootingEntry(
+                          id: 'follow-up',
+                          stage: stage,
+                          text: text,
+                          at: DateTime(2026, 11, 25, 10, 5),
+                        ),
+                      ]);
+                    });
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final addButton = find.byKey(const ValueKey('troubleshooting_add'));
+    final textField = find.byKey(const ValueKey('troubleshooting_text'));
+    final saveButton = find.byKey(const ValueKey('troubleshooting_save'));
+    final firstEntry = find.text('증상 · 2026.11.25 09:10');
+    expect(firstEntry, findsOneWidget);
+    await tester.tap(addButton);
+    await tester.pumpAndSettle();
+    await tester.tap(saveButton);
+    await tester.pumpAndSettle();
+    expect(find.text('기록 내용을 입력하세요.'), findsOneWidget);
+
+    await tester.tap(find.text('결과'));
+    await tester.enterText(textField, '  사용자와 인쇄 정상 확인  ');
+    await tester.pumpAndSettle();
+    await tester.tap(saveButton);
+    await tester.pump();
+    expect(find.byType(CupertinoActivityIndicator), findsOneWidget);
+    expect(tester.widget<CupertinoButton>(saveButton).onPressed, isNull);
+
+    firstSave.completeError(StateError('unavailable'));
+    await tester.pumpAndSettle();
+    expect(find.text('기록을 저장하지 못했습니다.'), findsOneWidget);
+    expect(
+      tester.widget<CupertinoTextField>(textField).controller!.text,
+      '  사용자와 인쇄 정상 확인  ',
+    );
+    expect(run.troubleshooting, hasLength(1));
+
+    await tester.tap(saveButton);
+    await tester.pumpAndSettle();
+    final secondEntry = find.text('결과 · 2026.11.25 10:05');
+    expect(secondEntry, findsOneWidget);
+    expect(tester.getTopLeft(firstEntry).dy,
+        lessThan(tester.getTopLeft(secondEntry).dy));
+    expect(find.text('사용자와 인쇄 정상 확인'), findsOneWidget);
+    expect(textField, findsNothing);
+    expect(attempts, 2);
+  });
+
+  testWidgets(
+      'appends and persists a follow-up entry on a completed run inside HanassikHome',
+      (tester) async {
+    tester.view.physicalSize = const Size(1000, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues({});
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+
+    await store.startRun(
+      WorkTemplate(
+        id: 'tpl-troubleshooting',
+        title: '프린터 장애 점검',
+        steps: const ['케이블 및 전원 확인'],
+      ),
+      title: '3층 프린터 출력 불가',
+      ticketId: 'HD-777',
+    );
+    final runId = store.runs.single.id;
+    await store.addTroubleshootingEntry(
+      runId,
+      TroubleshootingStage.symptom,
+      '인쇄 대기열에 작업이 멈춤',
+    );
+    await store.toggleStep(runId, 0, true);
+    expect(store.runs.single.isDone, isTrue);
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: AnimatedBuilder(
+          animation: store,
+          builder: (context, _) => HanassikHome(store: store),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final runCard = find.byType(RunCard);
+    expect(runCard, findsOneWidget);
+    final section = find.descendant(
+      of: runCard,
+      matching: find.byKey(ValueKey('troubleshooting_$runId')),
+    );
+    expect(section, findsOneWidget);
+    expect(
+      find.descendant(
+        of: runCard,
+        matching: find.byType(TroubleshootingSection),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: section, matching: find.text('인쇄 대기열에 작업이 멈춤')),
+      findsOneWidget,
+    );
+
+    final addButton = find.descendant(
+      of: section,
+      matching: find.byKey(const ValueKey('troubleshooting_add')),
+    );
+    await tester.ensureVisible(addButton);
+    await tester.tap(addButton);
+    await tester.pumpAndSettle();
+
+    final outcomeStage = find.descendant(
+      of: section,
+      matching: find.text('결과'),
+    );
+    await tester.ensureVisible(outcomeStage);
+    await tester.tap(outcomeStage);
+    await tester.pumpAndSettle();
+
+    final textField = find.descendant(
+      of: section,
+      matching: find.byKey(const ValueKey('troubleshooting_text')),
+    );
+    await tester.ensureVisible(textField);
+    await tester.enterText(textField, '  스풀러 재시작 후 정상 출력 확인  ');
+    await tester.pumpAndSettle();
+
+    final saveButton = find.descendant(
+      of: section,
+      matching: find.byKey(const ValueKey('troubleshooting_save')),
+    );
+    await tester.ensureVisible(saveButton);
+    await tester.tap(saveButton);
+    await tester.pumpAndSettle();
+
+    final entries = store.runs.single.troubleshooting;
+    expect(entries, hasLength(2));
+    expect(store.runs.single.isDone, isTrue);
+    final followUp = entries.last;
+    expect(followUp.stage, TroubleshootingStage.outcome);
+    expect(followUp.text, '스풀러 재시작 후 정상 출력 확인');
+
+    final expectedHeader =
+        '${followUp.stage.label} · ${_formatLocalTime(followUp.at)}';
+    expect(
+      find.descendant(
+        of: section,
+        matching: find.byKey(ValueKey(followUp.id)),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: section, matching: find.text(expectedHeader)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: section,
+        matching: find.text('스풀러 재시작 후 정상 출력 확인'),
+      ),
+      findsOneWidget,
+    );
+    expect(textField, findsNothing);
+
+    final reloaded = await HanassikStore.load();
+    addTearDown(reloaded.dispose);
+    expect(reloaded.runs.single.troubleshooting, hasLength(2));
+    expect(
+      reloaded.runs.single.troubleshooting.last.stage,
+      TroubleshootingStage.outcome,
+    );
+    expect(
+      reloaded.runs.single.troubleshooting.last.text,
+      '스풀러 재시작 후 정상 출력 확인',
+    );
+  });
+}
+
+String _formatLocalTime(DateTime value) {
+  String twoDigits(int number) => number.toString().padLeft(2, '0');
+
+  final date = value.toLocal();
+  return '${date.year}.${twoDigits(date.month)}.${twoDigits(date.day)} '
+      '${twoDigits(date.hour)}:${twoDigits(date.minute)}';
+}

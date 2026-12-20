@@ -3,11 +3,13 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hanassik/hanassik_store.dart';
+import 'package:hanassik/helpdesk_templates.dart';
 import 'package:hanassik/models.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _templatesKey = 'hanassik.templates';
 const _runsKey = 'hanassik.runs';
+const _operationsKey = 'hanassik.operations';
 const _oneByOnePngBase64 =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
@@ -103,7 +105,11 @@ void main() {
       () async {
     final firstLoad = await HanassikStore.load();
 
-    expect(firstLoad.templates, isNotEmpty);
+    expect(firstLoad.templates, hasLength(helpdeskTemplates.length));
+    expect(
+      firstLoad.templates.map((template) => template.id),
+      helpdeskTemplates.map((template) => template.id),
+    );
 
     for (final template in List<WorkTemplate>.from(firstLoad.templates)) {
       await firstLoad.deleteTemplate(template.id);
@@ -184,16 +190,25 @@ void main() {
 
     expect(store.templates, hasLength(1));
 
-    for (var index = 0; index < 105; index++) {
-      await store.addTemplate('템플릿 $index', ['단계 $index']);
+    final originalTemplateId = store.templates.first.id;
+    for (var index = 1; index < HanassikStore.maxSavedTemplates; index++) {
+      expect(await store.addTemplate('템플릿 $index', ['단계 $index']), isTrue);
     }
 
+    await expectLater(
+      store.addTemplate('한도 초과', ['단계']),
+      throwsA(isA<HanassikCapacityException>()),
+    );
     expect(store.templates, hasLength(HanassikStore.maxSavedTemplates));
+    expect(store.templates.last.id, originalTemplateId);
 
-    await store.startRun(
-      WorkTemplate(id: 'dirty', title: ' $longTitle ', steps: manySteps),
-      title: ' $longTitle ',
-      note: ' ${_repeat('메모', 600)} ',
+    expect(
+      await store.startRun(
+        WorkTemplate(id: 'dirty', title: ' $longTitle ', steps: manySteps),
+        title: ' $longTitle ',
+        note: ' ${_repeat('메모', 600)} ',
+      ),
+      isTrue,
     );
 
     expect(store.runs.first.title.length, HanassikStore.maxTitleLength);
@@ -204,25 +219,76 @@ void main() {
     expect(
         store.runs.first.checked, hasLength(HanassikStore.maxStepsPerTemplate));
 
-    for (var index = 0; index < 105; index++) {
-      await store.startRun(
-        WorkTemplate(id: 'run-$index', title: '진행 $index', steps: ['단계']),
+    final originalRunId = store.runs.first.id;
+    for (var index = 1; index < HanassikStore.maxSavedRuns; index++) {
+      expect(
+        await store.startRun(
+          WorkTemplate(id: 'run-$index', title: '진행 $index', steps: ['단계']),
+        ),
+        isTrue,
       );
     }
 
+    await expectLater(
+      store.startRun(store.templates.first),
+      throwsA(isA<HanassikCapacityException>()),
+    );
+    expect(store.runs, hasLength(HanassikStore.maxSavedRuns));
+    expect(store.runs.last.id, originalRunId);
+
+    expect(
+      await store.startRun(
+        WorkTemplate(id: 'bad-title', title: ' ', steps: ['단계']),
+      ),
+      isFalse,
+    );
+    expect(
+      await store.startRun(
+        WorkTemplate(id: 'bad-steps', title: '진행', steps: [' ', '']),
+      ),
+      isFalse,
+    );
+
+    expect(store.runs, hasLength(HanassikStore.maxSavedRuns));
+    expect(await store.deleteRun(originalRunId), isTrue);
+    expect(await store.startRun(store.templates.first), isTrue);
     expect(store.runs, hasLength(HanassikStore.maxSavedRuns));
 
-    await store.startRun(
-      WorkTemplate(id: 'bad-title', title: ' ', steps: ['단계']),
-    );
-    await store.startRun(
-      WorkTemplate(id: 'bad-steps', title: '진행', steps: [' ', '']),
-    );
+    // Storage recovery still trims oversized saved lists above the 100-item cap.
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': true,
+      _templatesKey: jsonEncode([
+        for (var index = 0;
+            index < HanassikStore.maxSavedTemplates + 5;
+            index++)
+          {
+            'id': 'tpl-$index',
+            'title': '템플릿 $index',
+            'steps': ['단계'],
+          },
+      ]),
+      _runsKey: jsonEncode([
+        for (var index = 0; index < HanassikStore.maxSavedRuns + 5; index++)
+          {
+            'id': 'run-$index',
+            'title': '업무 $index',
+            'templateTitle': '업무 $index',
+            'note': '',
+            'steps': ['단계'],
+            'checked': [false],
+            'startedAt': '2026-06-24T00:00:00.000Z',
+          },
+      ]),
+    });
 
-    expect(store.runs, hasLength(HanassikStore.maxSavedRuns));
+    final trimmedStore = await HanassikStore.load();
+    expect(trimmedStore.recoveredFromStorage, isTrue);
+    expect(trimmedStore.templates, hasLength(HanassikStore.maxSavedTemplates));
+    expect(trimmedStore.runs, hasLength(HanassikStore.maxSavedRuns));
   });
 
-  test('updateRunDetails edits active run title and note', () async {
+  test('updateRunDetails edits title and note including completed work',
+      () async {
     final preferences = await SharedPreferences.getInstance();
     final store = HanassikStore(preferences);
 
@@ -263,8 +329,178 @@ void main() {
       note: '',
     );
 
-    expect(completedUpdate, isFalse);
-    expect(store.runs.single.title, '현장 점검');
+    expect(completedUpdate, isTrue);
+    expect(store.runs.single.title, '완료 후 수정');
+    expect(store.runs.single.isDone, isTrue);
+  });
+
+  test('ticket metadata and waiting survive reload and concurrent checks',
+      () async {
+    final store = await HanassikStore.load();
+    await store.startRun(
+      WorkTemplate(id: 'ticket', title: '장비 점검', steps: ['확인', '검증']),
+      ticketId: ' INC-123 ',
+      requester: ' 홍길동 ',
+      asset: ' NB-001 ',
+      priority: RunPriority.urgent,
+    );
+    final id = store.runs.single.id;
+    expect(await store.setRunWaiting(id, true), isTrue);
+
+    final reloaded = await HanassikStore.load();
+    final waiting = reloaded.runs.single;
+    expect(reloaded.recoveredFromStorage, isFalse);
+    expect(waiting.ticketId, 'INC-123');
+    expect(waiting.requester, '홍길동');
+    expect(waiting.asset, 'NB-001');
+    expect(waiting.priority, RunPriority.urgent);
+    expect(waiting.isWaiting, isTrue);
+
+    await Future.wait([
+      reloaded.toggleStep(id, 0, true),
+      reloaded.toggleStep(id, 1, true),
+    ]);
+    final completed = (await HanassikStore.load()).runs.single;
+    expect(completed.checked, [true, true]);
+    expect(completed.isWaiting, isFalse);
+    expect(completed.endedAt, isNotNull);
+    expect(await reloaded.setRunWaiting(id, true), isFalse);
+    await reloaded.toggleStep(id, 0, false);
+    expect(reloaded.runs.single.statusLabel, '진행 중');
+  });
+
+  test('legacy preferences recover wrong types and keep an empty note',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': 'old-invalid',
+      _templatesKey: true,
+      _runsKey: jsonEncode([
+        {
+          'id': 'legacy-run',
+          'templateTitle': '장비 점검',
+          'note': '',
+          'steps': ['확인'],
+          'checked': [false],
+          'startedAt': '2026-06-24T00:00:00.000Z',
+        },
+      ]),
+    });
+    final first = await HanassikStore.load();
+    expect(first.recoveredFromStorage, isTrue);
+    expect(first.templates, isEmpty);
+    final second = await HanassikStore.load();
+    expect(second.recoveredFromStorage, isFalse);
+    expect(second.runs.single.note, isEmpty);
+    expect(second.runs.single.priority, RunPriority.normal);
+    expect(await second.addHelpdeskTemplates(), helpdeskTemplates.length);
+    expect(await second.addHelpdeskTemplates(), 0);
+  });
+
+  test(
+      'backup restores evidence and edited presets without replacing local work',
+      () async {
+    final store = await HanassikStore.load();
+    final preset = store.templates.first;
+    await store.updateTemplate(preset.id, '회사 맞춤 절차', preset.steps);
+    await store.startRun(
+      preset,
+      ticketId: 'INC-12',
+      priority: RunPriority.high,
+    );
+    final id = store.runs.single.id;
+    await store.setRunWaiting(id, true);
+    await store.addAttachments(id, [
+      WorkAttachment(
+        id: 'evidence',
+        name: 'test.txt',
+        dataBase64: base64Encode([1, 2, 3]),
+      ),
+    ]);
+    final backup = store.exportBackup();
+
+    SharedPreferences.setMockInitialValues({});
+    final target = await HanassikStore.load();
+    expect(
+      await target.importBackup(backup),
+      (templates: 1, runs: 1, staff: 0, assets: 0),
+    );
+    await target.updateRunDetails(id, title: '기기에서 편집', note: '기기 메모');
+    expect(
+      await target.importBackup(backup),
+      (templates: 0, runs: 0, staff: 0, assets: 0),
+    );
+    final saved = await HanassikStore.load();
+    expect(saved.templates.first.title, '회사 맞춤 절차');
+    expect(saved.runs.single.title, '기기에서 편집');
+    expect(saved.runs.single.ticketId, 'INC-12');
+    expect(saved.runs.single.isWaiting, isTrue);
+    expect(saved.runs.single.attachments.single.bytes, [1, 2, 3]);
+
+    final invalid = jsonDecode(utf8.decode(backup)) as Map<String, dynamic>;
+    (invalid['runs'] as List).add({'id': 42});
+    await expectLater(
+      target.importBackup(utf8.encode(jsonEncode(invalid))),
+      throwsFormatException,
+    );
+    await expectLater(
+      target.importBackup(Uint8List.fromList([0xff])),
+      throwsFormatException,
+    );
+    expect(target.runs.single.id, id);
+  });
+
+  test('troubleshooting history survives completion and backup', () async {
+    final source = await HanassikStore.load();
+    final plan = source.templates.first;
+    await source.startRun(plan, ticketId: 'HELP-202');
+    final id = source.runs.single.id;
+    await expectLater(
+      source.addTroubleshootingEntry(id, TroubleshootingStage.symptom, ' '),
+      throwsA(isA<OperationsException>()),
+    );
+    await Future.wait([
+      source.addTroubleshootingEntry(
+        id,
+        TroubleshootingStage.symptom,
+        ' 연결 오류 ',
+      ),
+      source.addTroubleshootingEntry(
+        id,
+        TroubleshootingStage.diagnosis,
+        '다른 장비와 비교',
+      ),
+      source.addTroubleshootingEntry(
+        id,
+        TroubleshootingStage.action,
+        '승인된 설정 복구',
+      ),
+    ]);
+    for (var index = 0; index < plan.steps.length; index++) {
+      await source.toggleStep(id, index, true);
+    }
+    await source.addTroubleshootingEntry(
+      id,
+      TroubleshootingStage.outcome,
+      '사용자 확인 완료',
+    );
+    final backup = source.exportBackup();
+
+    SharedPreferences.setMockInitialValues({});
+    final target = await HanassikStore.load();
+    await target.importBackup(backup);
+    final recovered = await HanassikStore.load();
+    expect(recovered.recoveredFromStorage, isFalse);
+    final run = recovered.runs.single;
+    expect(run.isDone, isTrue);
+    expect(
+      run.troubleshooting.map((entry) => entry.stage),
+      TroubleshootingStage.values,
+    );
+    expect(
+      run.troubleshooting.map((entry) => entry.text),
+      ['연결 오류', '다른 장비와 비교', '승인된 설정 복구', '사용자 확인 완료'],
+    );
+    expect(run.troubleshooting.map((entry) => entry.id).toSet(), hasLength(4));
   });
 
   test('deleteCompletedRuns removes only completed runs', () async {
@@ -657,6 +893,12 @@ void main() {
         mimeType: 'application/pdf',
       ),
       WorkAttachment(
+        id: 'trav-valid-pdf',
+        name: '../../file_picker_evil/valid.pdf',
+        dataBase64: base64Encode(utf8.encode('%PDF-1.4\n')),
+        mimeType: 'application/pdf',
+      ),
+      WorkAttachment(
         id: 'dots',
         name: '..',
         dataBase64: base64Encode([4, 5, 6]),
@@ -664,9 +906,11 @@ void main() {
     ]);
 
     expect(saved, isTrue);
-    expect(store.runs.single.attachments, hasLength(1));
-    expect(store.runs.single.attachments.single.name, 'report.pdf');
-    expect(store.runs.single.attachments.single.mimeType, isNull);
+    expect(store.runs.single.attachments, hasLength(2));
+    expect(store.runs.single.attachments[0].name, 'report.pdf');
+    expect(store.runs.single.attachments[0].mimeType, isNull);
+    expect(store.runs.single.attachments[1].name, 'valid.pdf');
+    expect(store.runs.single.attachments[1].mimeType, 'application/pdf');
   });
 
   test('WorkRun exposes remaining count and next unchecked step', () {
@@ -1092,6 +1336,12 @@ void main() {
   });
 
   test('validates canonical base64 and decoded length before decoding', () {
+    expect(HanassikStore.encodedBase64Length(0), 0);
+    expect(HanassikStore.encodedBase64Length(-5), 0);
+    expect(HanassikStore.encodedBase64Length(1), 4);
+    expect(HanassikStore.encodedBase64Length(3), 4);
+    expect(HanassikStore.encodedBase64Length(4), 8);
+
     expect(WorkAttachment.validatedDecodedLength('AA=='), 1);
     expect(WorkAttachment.validatedDecodedLength('AAA='), 2);
     expect(WorkAttachment.validatedDecodedLength('AAAA'), 3);
@@ -1283,6 +1533,32 @@ void main() {
       'endedAt': '2026-06-24T09:00:00.000Z',
     });
     expect(clampedDoneRun.endedAt, DateTime.parse('2026-06-24T10:00:00.000Z'));
+
+    // Standalone endedAt < startedAt in storage clamps to startedAt and flags recovery.
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': true,
+      _templatesKey: '[]',
+      _runsKey: jsonEncode([
+        {
+          'id': 'clamped-only',
+          'title': '종료 시각 보정',
+          'templateTitle': '종료 시각 보정',
+          'note': '',
+          'steps': ['확인'],
+          'checked': [true],
+          'startedAt': '2026-06-24T10:00:00.000Z',
+          'endedAt': '2026-06-24T09:00:00.000Z',
+        },
+      ]),
+    });
+    final clampedStore = await HanassikStore.load();
+    expect(clampedStore.recoveredFromStorage, isTrue);
+    expect(
+      clampedStore.runs.single.endedAt,
+      DateTime.parse('2026-06-24T10:00:00.000Z'),
+    );
+    final reloadedClamped = await HanassikStore.load();
+    expect(reloadedClamped.recoveredFromStorage, isFalse);
   });
 
   test(
@@ -1607,12 +1883,15 @@ void main() {
     expect(preferences.getString(_runsKey), '[]');
     expect(preferences.getBool('hanassik.hasSeededDefaults'), isTrue);
 
+    final reloaded = await HanassikStore.load();
+    expect(reloaded.recoveredFromStorage, isFalse);
+
     expect(await store.addTemplate('복구 후 템플릿', ['확인']), isTrue);
     expect(store.templates, hasLength(1));
   });
 
   test(
-      'recovers dual-key budget conflicts and default seeding when runs fill storage',
+      'recovers multi-key budget conflicts and default seeding when runs fill storage',
       () async {
     final twoMiBBase64 = base64Encode(Uint8List(2 * 1024 * 1024));
     final oversizedRuns = jsonEncode([
@@ -1665,7 +1944,7 @@ void main() {
     expect(grownTplStore.templates, hasLength(1));
     expect(grownTplStore.templates.single.id, isNotEmpty);
 
-    // 3. Default template seeding when runs already exceed total budget
+    // 3. Default helpdesk preset seeding when runs already exceed total budget
     SharedPreferences.setMockInitialValues({
       _runsKey: oversizedRuns,
     });
@@ -1673,8 +1952,11 @@ void main() {
       maxTotalStorageBytes: HanassikStore.maxWebTotalStorageBytes,
     );
     expect(seededStore.recoveredFromStorage, isTrue);
-    expect(seededStore.templates, hasLength(1));
-    expect(seededStore.templates.single.title, '신규 고객 온보딩');
+    expect(seededStore.templates, hasLength(helpdeskTemplates.length));
+    expect(
+      seededStore.templates.map((template) => template.id),
+      helpdeskTemplates.map((template) => template.id),
+    );
     final prefsAfterSeed = await SharedPreferences.getInstance();
     final combinedBytes =
         HanassikStore.utf8ByteLength(prefsAfterSeed.getString(_templatesKey)!) +
@@ -1683,6 +1965,88 @@ void main() {
       combinedBytes,
       lessThanOrEqualTo(HanassikStore.maxWebTotalStorageBytes),
     );
+
+    // 4. Tight maxTotalStorageBytes seeds the largest fitting prefix of helpdesk presets
+    final twoPresetsBytes = HanassikStore.utf8ByteLength(
+      jsonEncode(helpdeskTemplates.take(2).map((t) => t.toJson()).toList()),
+    );
+    final threePresetsBytes = HanassikStore.utf8ByteLength(
+      jsonEncode(helpdeskTemplates.take(3).map((t) => t.toJson()).toList()),
+    );
+    final tightSeedBudget = twoPresetsBytes + 2;
+    expect(tightSeedBudget, lessThan(threePresetsBytes + 2));
+    SharedPreferences.setMockInitialValues({});
+    final prefixStore = await HanassikStore.load(
+      maxTotalStorageBytes: tightSeedBudget,
+    );
+    expect(prefixStore.recoveredFromStorage, isFalse);
+    expect(prefixStore.templates, hasLength(2));
+    expect(
+      prefixStore.templates.map((template) => template.id),
+      helpdeskTemplates.take(2).map((template) => template.id),
+    );
+
+    // 5. Three-key recovery writes shrinking operations/runs before growing templates
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': true,
+      _operationsKey: jsonEncode({
+        'staff': [
+          {
+            'id': 'staff-1',
+            'code': 'EMP-001',
+            'name': '홍길동',
+            'team': 'IT지원팀',
+            'location': 'office',
+            'status': 'active',
+            'note': '',
+          },
+        ],
+        'assets': <Object>[],
+        'events': <Object>[],
+        'junk': 'A' * 3000,
+      }),
+      _templatesKey: jsonEncode([
+        {
+          'id': '',
+          'title': '아이디 생성',
+          'steps': ['단계'],
+        },
+      ]),
+      _runsKey: jsonEncode([
+        {
+          'id': 'run-3key',
+          'title': '3키 복구 업무',
+          'templateTitle': '3키 복구 업무',
+          'note': '',
+          'steps': ['확인'],
+          'checked': [false],
+          'startedAt': '2026-06-24T00:00:00.000Z',
+          'junk': 'B' * 2000,
+        },
+      ]),
+    });
+    final threeKeyStore = await HanassikStore.load(maxTotalStorageBytes: 4096);
+    final threeKeyPrefs = await SharedPreferences.getInstance();
+    expect(threeKeyStore.recoveredFromStorage, isTrue);
+    expect(threeKeyStore.staff, hasLength(1));
+    expect(threeKeyStore.staff.single.id, 'staff-1');
+    expect(threeKeyStore.templates, hasLength(1));
+    expect(threeKeyStore.templates.single.id, isNotEmpty);
+    expect(threeKeyStore.runs, hasLength(1));
+    expect(threeKeyStore.runs.single.id, 'run-3key');
+    expect(threeKeyPrefs.getString(_operationsKey), isNot(contains('junk')));
+    expect(threeKeyPrefs.getString(_runsKey), isNot(contains('junk')));
+    final threeKeyTotal =
+        HanassikStore.utf8ByteLength(threeKeyPrefs.getString(_operationsKey)!) +
+            HanassikStore.utf8ByteLength(
+              threeKeyPrefs.getString(_templatesKey)!,
+            ) +
+            HanassikStore.utf8ByteLength(threeKeyPrefs.getString(_runsKey)!);
+    expect(threeKeyTotal, lessThanOrEqualTo(4096));
+
+    final reloadedThreeKey =
+        await HanassikStore.load(maxTotalStorageBytes: 4096);
+    expect(reloadedThreeKey.recoveredFromStorage, isFalse);
   });
 
   test(
@@ -1764,6 +2128,60 @@ void main() {
     expect(reloaded.runs[0].note, '정상 메모');
   });
 
+  test('load clears stale endedAt on incomplete runs', () async {
+    SharedPreferences.setMockInitialValues({
+      _templatesKey: '[]',
+      _runsKey: jsonEncode([
+        {
+          'id': 'run-1',
+          'title': '미완료 업무',
+          'templateTitle': '미완료 업무',
+          'note': '',
+          'steps': ['1단계', '2단계'],
+          'checked': [true],
+          'startedAt': '2026-06-24T00:00:00.000Z',
+          'endedAt': '2026-06-24T01:00:00.000Z',
+        },
+      ]),
+    });
+
+    final store = await HanassikStore.load();
+
+    expect(store.recoveredFromStorage, isTrue);
+    expect(store.runs.single.isDone, isFalse);
+    expect(store.runs.single.endedAt, isNull);
+  });
+
+  test('concurrent store mutations are serialized without losing updates',
+      () async {
+    final preferences = await SharedPreferences.getInstance();
+    final store = HanassikStore(preferences);
+    await store.startRun(
+      WorkTemplate(id: 't1', title: '동시성 업무', steps: ['1', '2', '3']),
+    );
+    final runId = store.runs.single.id;
+    await store.addAttachments(runId, [
+      WorkAttachment(id: 'a1', name: '1.txt', dataBase64: base64Encode([1])),
+      WorkAttachment(id: 'a2', name: '2.txt', dataBase64: base64Encode([2])),
+    ]);
+
+    await Future.wait([
+      store.toggleStep(runId, 0, true),
+      store.toggleStep(runId, 1, true),
+      store.removeAttachment(runId, 'a1'),
+      store.removeAttachment(runId, 'a2'),
+      store.addTemplate('템플릿 A', ['단계 A']),
+      store.addTemplate('템플릿 B', ['단계 B']),
+    ]);
+
+    expect(store.runs.single.checked, [true, true, false]);
+    expect(store.runs.single.attachments, isEmpty);
+    expect(
+      store.templates.map((template) => template.title),
+      containsAll(['템플릿 A', '템플릿 B']),
+    );
+  });
+
   test('failed mutation does not poison subsequent queued mutations', () async {
     final inner = await SharedPreferences.getInstance();
     final spy = _SpySharedPreferences(inner);
@@ -1804,7 +2222,7 @@ void main() {
       WorkAttachment(
         id: 'a',
         name: 'a.png',
-        dataBase64: 'AQ==',
+        dataBase64: _oneByOnePngBase64,
         mimeType: 'image/png',
       ).copyWith(clearMimeType: true).mimeType,
       isNull,
@@ -2309,7 +2727,7 @@ void main() {
 
     // Missing ID is a no-op and does not write or notify.
     final writesBeforeMissing = spyPrefs.setStringCalls;
-    await store.deleteRun('missing-id');
+    expect(await store.deleteRun('missing-id'), isFalse);
     expect(store.runs, hasLength(2));
     expect(spyPrefs.setStringCalls, writesBeforeMissing);
     expect(notifications, 0);
@@ -2322,7 +2740,7 @@ void main() {
 
     // Successful delete removes run, persists, and notifies.
     spyPrefs.failSetString = false;
-    await store.deleteRun(firstRunId);
+    expect(await store.deleteRun(firstRunId), isTrue);
     expect(store.runs.map((r) => r.id), [secondRunId]);
     expect(notifications, 1);
     final persistedRuns = jsonDecode(basePrefs.getString(_runsKey)!) as List;
@@ -2372,6 +2790,634 @@ void main() {
     expect(store.runs.single.endedAt, isNull);
     expect(spyPrefs.setStringCalls, writesBefore);
     expect(notifications, 0);
+  });
+
+  test(
+      'importBackup rejects traversal names, bad mimeType, untrimmed logs, and over-budget attachments',
+      () async {
+    final target = await HanassikStore.load();
+    Map<String, dynamic> buildBackup(List<Map<String, dynamic>> runs) => {
+          'format': 'hanassik',
+          'version': 2,
+          'templates': <Object>[],
+          'runs': runs,
+          'operations': {
+            'staff': <Object>[],
+            'assets': <Object>[],
+            'events': <Object>[],
+          },
+        };
+
+    final traversalBackup = buildBackup([
+      {
+        'id': 'r-trav',
+        'title': '업무',
+        'templateTitle': '업무',
+        'note': '',
+        'steps': ['확인'],
+        'checked': [false],
+        'startedAt': '2026-06-24T00:00:00.000Z',
+        'attachments': [
+          {
+            'id': 'a1',
+            'name': '../../evil.txt',
+            'dataBase64': base64Encode([1, 2, 3]),
+            'mimeType': 'text/plain',
+          },
+        ],
+      },
+    ]);
+    await expectLater(
+      target.importBackup(utf8.encode(jsonEncode(traversalBackup))),
+      throwsFormatException,
+    );
+
+    final badMimeBackup = buildBackup([
+      {
+        'id': 'r-mime',
+        'title': '업무',
+        'templateTitle': '업무',
+        'note': '',
+        'steps': ['확인'],
+        'checked': [false],
+        'startedAt': '2026-06-24T00:00:00.000Z',
+        'attachments': [
+          {
+            'id': 'a1',
+            'name': 'safe.txt',
+            'dataBase64': base64Encode([1, 2, 3]),
+            'mimeType': 123,
+          },
+        ],
+      },
+    ]);
+    await expectLater(
+      target.importBackup(utf8.encode(jsonEncode(badMimeBackup))),
+      throwsFormatException,
+    );
+
+    final untrimmedLogBackup = buildBackup([
+      {
+        'id': 'r-log',
+        'title': '업무',
+        'templateTitle': '업무',
+        'note': '',
+        'steps': ['확인'],
+        'checked': [false],
+        'startedAt': '2026-06-24T00:00:00.000Z',
+        'troubleshooting': [
+          {
+            'id': 'ts-1',
+            'stage': 'symptom',
+            'text': '  공백 포함  ',
+            'at': '2026-06-24T00:00:00.000Z',
+          },
+        ],
+      },
+    ]);
+    await expectLater(
+      target.importBackup(utf8.encode(jsonEncode(untrimmedLogBackup))),
+      throwsFormatException,
+    );
+
+    final chunkBase64 = base64Encode(
+      List<int>.filled(HanassikStore.maxAttachmentBytes, 1),
+    );
+    final overBudgetBackup = buildBackup([
+      for (var runIndex = 0; runIndex < 3; runIndex++)
+        {
+          'id': 'budget-run-$runIndex',
+          'title': '대용량 $runIndex',
+          'templateTitle': '대용량 $runIndex',
+          'note': '',
+          'steps': ['확인'],
+          'checked': [false],
+          'startedAt': '2026-06-24T00:00:00.000Z',
+          'attachments': [
+            for (var fileIndex = 0;
+                fileIndex < HanassikStore.maxAttachmentsPerRun;
+                fileIndex++)
+              {
+                'id': 'att-$runIndex-$fileIndex',
+                'name': 'file-$runIndex-$fileIndex.bin',
+                'dataBase64': chunkBase64,
+              },
+          ],
+        },
+    ]);
+    await expectLater(
+      target.importBackup(utf8.encode(jsonEncode(overBudgetBackup))),
+      throwsA(isA<HanassikCapacityException>()),
+    );
+    expect(target.runs, isEmpty);
+  });
+
+  test(
+      'load flags untrimmed troubleshooting entries as recovered and cleans them',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      _templatesKey: '[]',
+      _runsKey: jsonEncode([
+        {
+          'id': 'run-ts',
+          'title': '장애 기록 복구',
+          'templateTitle': '장애 기록 복구',
+          'note': '',
+          'steps': ['확인'],
+          'checked': [false],
+          'startedAt': '2026-06-24T00:00:00.000Z',
+          'troubleshooting': [
+            {
+              'id': 'ts-valid',
+              'stage': 'symptom',
+              'text': '  앞뒤 공백  ',
+              'at': '2026-06-24T00:00:00.000Z',
+            },
+            {
+              'id': 'ts-bad-at',
+              'stage': 'diagnosis',
+              'text': '잘못된 시각',
+              'at': ' 2026-06-24T00:00:00.000Z ',
+            },
+          ],
+        },
+      ]),
+    });
+
+    final store = await HanassikStore.load();
+    expect(store.recoveredFromStorage, isTrue);
+    expect(store.runs.single.troubleshooting, hasLength(1));
+    expect(store.runs.single.troubleshooting.single.text, '앞뒤 공백');
+
+    final reloaded = await HanassikStore.load();
+    expect(reloaded.recoveredFromStorage, isFalse);
+  });
+
+  test('inspectImageBytes parses EXIF orientation for JPEG and WebP VP8X', () {
+    // 1. JPEG APP1 Exif\0\0 orientation 1 (unrotated)
+    final jpegOrientation1 = _minimalJpegWithApp1(
+      640,
+      480,
+      [
+        ...ascii.encode('Exif'),
+        0,
+        0,
+        ..._buildTiffOrientation(1, endian: Endian.little),
+      ],
+    );
+    final info1 = HanassikStore.inspectImageBytes(jpegOrientation1);
+    expect(info1.isValid, isTrue);
+    expect(info1.mimeType, 'image/jpeg');
+    expect(info1.width, 640);
+    expect(info1.height, 480);
+    expect(info1.swapsDisplayDimensions, isFalse);
+    expect(info1.displayWidth, 640);
+    expect(info1.displayHeight, 480);
+
+    // 2. JPEG APP1 Exif\0\0 orientation 6 (little-endian II)
+    final jpegOrientation6 = _minimalJpegWithApp1(
+      640,
+      480,
+      [
+        ...ascii.encode('Exif'),
+        0,
+        0,
+        ..._buildTiffOrientation(6, endian: Endian.little),
+      ],
+    );
+    final info6 = HanassikStore.inspectImageBytes(jpegOrientation6);
+    expect(info6.isValid, isTrue);
+    expect(info6.mimeType, 'image/jpeg');
+    expect(info6.width, 640);
+    expect(info6.height, 480);
+    expect(info6.swapsDisplayDimensions, isTrue);
+    expect(info6.displayWidth, 480);
+    expect(info6.displayHeight, 640);
+
+    // 3. JPEG APP1 Exif\0\0 orientation 8 (big-endian MM)
+    final jpegOrientation8 = _minimalJpegWithApp1(
+      800,
+      600,
+      [
+        ...ascii.encode('Exif'),
+        0,
+        0,
+        ..._buildTiffOrientation(8, endian: Endian.big),
+      ],
+    );
+    final info8 = HanassikStore.inspectImageBytes(jpegOrientation8);
+    expect(info8.isValid, isTrue);
+    expect(info8.mimeType, 'image/jpeg');
+    expect(info8.width, 800);
+    expect(info8.height, 600);
+    expect(info8.swapsDisplayDimensions, isTrue);
+    expect(info8.displayWidth, 600);
+    expect(info8.displayHeight, 800);
+
+    // 4. JPEG with malformed/truncated APP1 Exif\0\0 segment remains valid & unswapped
+    final jpegTruncatedExif = _minimalJpegWithApp1(
+      640,
+      480,
+      [...ascii.encode('Exif'), 0, 0, 0x49, 0x49, 0x2A],
+    );
+    final infoTruncated = HanassikStore.inspectImageBytes(jpegTruncatedExif);
+    expect(infoTruncated.isValid, isTrue);
+    expect(infoTruncated.mimeType, 'image/jpeg');
+    expect(infoTruncated.width, 640);
+    expect(infoTruncated.height, 480);
+    expect(infoTruncated.swapsDisplayDimensions, isFalse);
+    expect(infoTruncated.displayWidth, 640);
+    expect(infoTruncated.displayHeight, 480);
+
+    final jpegBadOrderExif = _minimalJpegWithApp1(
+      640,
+      480,
+      [...ascii.encode('Exif'), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    );
+    final infoBadOrder = HanassikStore.inspectImageBytes(jpegBadOrderExif);
+    expect(infoBadOrder.isValid, isTrue);
+    expect(infoBadOrder.swapsDisplayDimensions, isFalse);
+
+    // 5. WebP VP8X + EXIF chunk with orientation 6 (without and with Exif\0\0 prefix)
+    final webpRawTiff = _minimalVp8xWithExif(
+      320,
+      240,
+      _buildTiffOrientation(6, endian: Endian.little),
+    );
+    final webpRawInfo = HanassikStore.inspectImageBytes(webpRawTiff);
+    expect(webpRawInfo.isValid, isTrue);
+    expect(webpRawInfo.mimeType, 'image/webp');
+    expect(webpRawInfo.width, 320);
+    expect(webpRawInfo.height, 240);
+    expect(webpRawInfo.swapsDisplayDimensions, isTrue);
+    expect(webpRawInfo.displayWidth, 240);
+    expect(webpRawInfo.displayHeight, 320);
+
+    final webpPrefixedTiff = _minimalVp8xWithExif(
+      320,
+      240,
+      [
+        ...ascii.encode('Exif'),
+        0,
+        0,
+        ..._buildTiffOrientation(6, endian: Endian.big),
+      ],
+    );
+    final webpPrefixedInfo = HanassikStore.inspectImageBytes(webpPrefixedTiff);
+    expect(webpPrefixedInfo.isValid, isTrue);
+    expect(webpPrefixedInfo.mimeType, 'image/webp');
+    expect(webpPrefixedInfo.width, 320);
+    expect(webpPrefixedInfo.height, 240);
+    expect(webpPrefixedInfo.swapsDisplayDimensions, isTrue);
+    expect(webpPrefixedInfo.displayWidth, 240);
+    expect(webpPrefixedInfo.displayHeight, 320);
+  });
+
+  test(
+      'remainingRunsPayloadBytes accounts for templates, operations, and runs under 4 MiB web budget',
+      () async {
+    final store = await HanassikStore.load(
+      maxTotalStorageBytes: HanassikStore.maxWebTotalStorageBytes,
+    );
+    await store.startRun(store.templates.first);
+    final runId = store.runs.single.id;
+
+    final prefs = await SharedPreferences.getInstance();
+    int expectedRemaining() {
+      final templatesBytes =
+          HanassikStore.utf8ByteLength(prefs.getString(_templatesKey)!);
+      final operationsRaw = prefs.getString(_operationsKey);
+      final operationsBytes = operationsRaw == null
+          ? 0
+          : HanassikStore.utf8ByteLength(operationsRaw);
+      final runsBytes =
+          HanassikStore.utf8ByteLength(prefs.getString(_runsKey)!);
+      final remaining = HanassikStore.maxWebTotalStorageBytes -
+          templatesBytes -
+          operationsBytes -
+          runsBytes;
+      return remaining > 0 ? remaining : 0;
+    }
+
+    final remainingBeforeOps = store.remainingRunsPayloadBytes;
+    expect(remainingBeforeOps, expectedRemaining());
+
+    final staffNote = _repeat('운영메모', 120);
+    for (var i = 0; i < 40; i++) {
+      await store.saveStaff(
+        code: 'EMP-${i.toString().padLeft(3, '0')}',
+        name: '담당자 $i',
+        team: 'IT지원팀',
+        note: staffNote,
+      );
+    }
+    final opsRaw = prefs.getString(_operationsKey);
+    expect(opsRaw, isNotNull);
+    final operationsBytes = HanassikStore.utf8ByteLength(opsRaw!);
+    expect(operationsBytes, greaterThan(40 * 1024));
+
+    final remainingAfterOps = store.remainingRunsPayloadBytes;
+    expect(remainingAfterOps, expectedRemaining());
+    expect(remainingAfterOps, remainingBeforeOps - operationsBytes);
+
+    final twoMiBBase64 =
+        base64Encode(Uint8List(HanassikStore.maxAttachmentBytes));
+    expect(
+      await store.addAttachments(runId, [
+        WorkAttachment(
+          id: 'att-base',
+          name: 'base.bin',
+          dataBase64: twoMiBBase64,
+        ),
+      ]),
+      isTrue,
+    );
+
+    final remainingAfterBase = store.remainingRunsPayloadBytes;
+    expect(remainingAfterBase, expectedRemaining());
+
+    // Exceeds remaining budget specifically because _operationsKey is accounted for.
+    final overBudgetRawBytes =
+        ((remainingAfterBase + (operationsBytes ~/ 2)) * 3) ~/ 4;
+    expect(
+      overBudgetRawBytes,
+      lessThanOrEqualTo(HanassikStore.maxAttachmentBytes),
+    );
+    expect(
+      await store.addAttachments(runId, [
+        WorkAttachment(
+          id: 'att-over-3key',
+          name: 'over.bin',
+          dataBase64: base64Encode(Uint8List(overBudgetRawBytes)),
+        ),
+      ]),
+      isFalse,
+    );
+    expect(store.runs.single.attachments, hasLength(1));
+    expect(store.remainingRunsPayloadBytes, remainingAfterBase);
+
+    // Fits comfortably inside the remaining 3-key budget.
+    final fittingRawBytes = ((remainingAfterBase - 2048) * 3) ~/ 4;
+    expect(fittingRawBytes, greaterThan(0));
+    expect(
+      fittingRawBytes,
+      lessThanOrEqualTo(HanassikStore.maxAttachmentBytes),
+    );
+    expect(
+      await store.addAttachments(runId, [
+        WorkAttachment(
+          id: 'att-fits-3key',
+          name: 'fits.bin',
+          dataBase64: base64Encode(Uint8List(fittingRawBytes)),
+        ),
+      ]),
+      isTrue,
+    );
+    expect(store.runs.single.attachments, hasLength(2));
+    expect(store.remainingRunsPayloadBytes, expectedRemaining());
+    expect(store.remainingRunsPayloadBytes, lessThan(2048));
+  });
+
+  test(
+      'importBackup enforces JSON depth, image magic, 3-key storage budget, strict keys, and v1 compatibility',
+      () async {
+    Map<String, dynamic> validV2Backup({
+      List<Map<String, dynamic>> templates = const [],
+      List<Map<String, dynamic>> runs = const [],
+      Map<String, dynamic>? operations,
+    }) =>
+        {
+          'format': 'hanassik',
+          'version': 2,
+          'templates': templates,
+          'runs': runs,
+          'operations': operations ??
+              {
+                'staff': <Object>[],
+                'assets': <Object>[],
+                'events': <Object>[],
+              },
+        };
+
+    final target = await HanassikStore.load();
+
+    // 1. Rejects backup JSON deeper than maxStorageJsonDepth.
+    final nestedOpen = '[' * (HanassikStore.maxStorageJsonDepth + 4);
+    final nestedClose = ']' * (HanassikStore.maxStorageJsonDepth + 4);
+    final deepJson =
+        '{"format":"hanassik","version":2,"templates":$nestedOpen$nestedClose,'
+        '"runs":[],"operations":{"staff":[],"assets":[],"events":[]}}';
+    await expectLater(
+      target.importBackup(utf8.encode(deepJson)),
+      throwsFormatException,
+    );
+
+    // 2. Rejects backup containing spoofed image attachment.
+    final spoofedImageBackup = validV2Backup(
+      runs: [
+        {
+          'id': 'spoof-run',
+          'title': '위장 이미지',
+          'templateTitle': '위장 이미지',
+          'note': '',
+          'steps': ['확인'],
+          'checked': [false],
+          'startedAt': '2026-06-24T00:00:00.000Z',
+          'attachments': [
+            {
+              'id': 'spoof-png',
+              'name': 'fake.png',
+              'dataBase64': base64Encode([1, 2, 3]),
+              'mimeType': 'image/png',
+            },
+          ],
+        },
+      ],
+    );
+    await expectLater(
+      target.importBackup(utf8.encode(jsonEncode(spoofedImageBackup))),
+      throwsFormatException,
+    );
+    expect(target.runs, isEmpty);
+
+    // 3. Rejects unknown keys on backup root, run, and troubleshooting entry.
+    final unknownRootBackup = {
+      ...validV2Backup(),
+      'unexpectedRoot': true,
+    };
+    await expectLater(
+      target.importBackup(utf8.encode(jsonEncode(unknownRootBackup))),
+      throwsFormatException,
+    );
+
+    final unknownRunKeyBackup = validV2Backup(
+      runs: [
+        {
+          'id': 'extra-run-key',
+          'title': '알 수 없는 키',
+          'templateTitle': '알 수 없는 키',
+          'note': '',
+          'steps': ['확인'],
+          'checked': [false],
+          'startedAt': '2026-06-24T00:00:00.000Z',
+          'unexpectedRunKey': 'smuggled',
+        },
+      ],
+    );
+    await expectLater(
+      target.importBackup(utf8.encode(jsonEncode(unknownRunKeyBackup))),
+      throwsFormatException,
+    );
+
+    final unknownTroubleshootingKeyBackup = validV2Backup(
+      runs: [
+        {
+          'id': 'extra-ts-key',
+          'title': '장애 기록 키',
+          'templateTitle': '장애 기록 키',
+          'note': '',
+          'steps': ['확인'],
+          'checked': [false],
+          'startedAt': '2026-06-24T00:00:00.000Z',
+          'troubleshooting': [
+            {
+              'id': 'ts-1',
+              'stage': 'symptom',
+              'text': '오류 확인',
+              'at': '2026-06-24T00:00:00.000Z',
+              'unexpectedLogKey': 1,
+            },
+          ],
+        },
+      ],
+    );
+    await expectLater(
+      target.importBackup(
+        utf8.encode(jsonEncode(unknownTroubleshootingKeyBackup)),
+      ),
+      throwsFormatException,
+    );
+    expect(target.runs, isEmpty);
+
+    // 4. Rejects backup whose combined 3-key UTF-8 payload exceeds maxTotalStorageBytes
+    // without leaving partial writes.
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': true,
+      _templatesKey: '[]',
+    });
+    final tightPrefs = await SharedPreferences.getInstance();
+    final spyPrefs = _SpySharedPreferences(tightPrefs);
+    final tightStore = HanassikStore(spyPrefs, maxTotalStorageBytes: 4096);
+    final writesBefore = spyPrefs.setStringCalls;
+
+    final over3KeyBudgetBackup = validV2Backup(
+      templates: [
+        {
+          'id': 'tpl-budget',
+          'title': '예산 테스트 템플릿',
+          'steps': ['단계 1', '단계 2'],
+        },
+      ],
+      operations: {
+        'staff': [
+          {
+            'id': 'staff-budget',
+            'code': 'EMP-999',
+            'name': '김담당',
+            'team': 'IT운영팀',
+            'location': 'office',
+            'status': 'active',
+            'note': _repeat('a', 500),
+          },
+        ],
+        'assets': <Object>[],
+        'events': <Object>[],
+      },
+      runs: [
+        {
+          'id': 'run-budget',
+          'title': '예산 초과 업무',
+          'templateTitle': '예산 테스트 템플릿',
+          'note': '',
+          'steps': ['단계 1'],
+          'checked': [false],
+          'startedAt': '2026-06-24T00:00:00.000Z',
+          'attachments': [
+            {
+              'id': 'att-budget',
+              'name': 'payload.bin',
+              'dataBase64': base64Encode(Uint8List(2600)),
+            },
+          ],
+        },
+      ],
+    );
+
+    await expectLater(
+      tightStore.importBackup(utf8.encode(jsonEncode(over3KeyBudgetBackup))),
+      throwsA(isA<HanassikCapacityException>()),
+    );
+    expect(spyPrefs.setStringCalls, writesBefore);
+    expect(tightStore.templates, isEmpty);
+    expect(tightStore.runs, isEmpty);
+    expect(tightStore.staff, isEmpty);
+    expect(tightStore.assets, isEmpty);
+    expect(tightPrefs.getString(_templatesKey), '[]');
+    expect(tightPrefs.getString(_runsKey), isNull);
+    expect(tightPrefs.getString(_operationsKey), isNull);
+
+    // 5. Still accepts valid v1 backup omitting optional v2 fields.
+    SharedPreferences.setMockInitialValues({});
+    final v1Target = await HanassikStore.load();
+    final v1Backup = {
+      'format': 'hanassik',
+      'version': 1,
+      'templates': [
+        {
+          'id': 'v1-tpl',
+          'title': '레거시 v1 템플릿',
+          'steps': ['확인 1', '확인 2'],
+        },
+      ],
+      'runs': [
+        {
+          'id': 'v1-run',
+          'title': '레거시 v1 업무',
+          'templateTitle': '레거시 v1 템플릿',
+          'note': '기존 메모',
+          'steps': ['확인 1', '확인 2'],
+          'checked': [true, false],
+          'attachments': [
+            {
+              'id': 'v1-att',
+              'name': 'capture.png',
+              'dataBase64': _oneByOnePngBase64,
+              'mimeType': 'image/png',
+            },
+          ],
+          'startedAt': '2026-06-24T00:00:00.000Z',
+          'endedAt': null,
+        },
+      ],
+    };
+
+    expect(
+      await v1Target.importBackup(utf8.encode(jsonEncode(v1Backup))),
+      (templates: 1, runs: 1, staff: 0, assets: 0),
+    );
+    final importedRun = v1Target.runs.single;
+    expect(importedRun.id, 'v1-run');
+    expect(importedRun.ticketId, isEmpty);
+    expect(importedRun.requester, isEmpty);
+    expect(importedRun.asset, isEmpty);
+    expect(importedRun.priority, RunPriority.normal);
+    expect(importedRun.isWaiting, isFalse);
+    expect(importedRun.troubleshooting, isEmpty);
+    expect(importedRun.attachments.single.mimeType, 'image/png');
+
+    final reloadedV1 = await HanassikStore.load();
+    expect(reloadedV1.recoveredFromStorage, isFalse);
+    expect(reloadedV1.runs.single.id, 'v1-run');
   });
 }
 
@@ -2424,6 +3470,9 @@ class _SpySharedPreferences implements SharedPreferences {
 
   @override
   bool containsKey(String key) => _inner.containsKey(key);
+
+  @override
+  Future<void> reload() => _inner.reload();
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -2714,6 +3763,100 @@ Uint8List _minimalVp8xStillWithOddFinalChunk(int width, int height) {
     ..add(ascii.encode('VP8L'))
     ..add((ByteData(4)..setUint32(0, 5, Endian.little)).buffer.asUint8List())
     ..add(vp8lPayload.buffer.asUint8List());
+  final bodyBytes = body.takeBytes();
+  return (BytesBuilder()
+        ..add(ascii.encode('RIFF'))
+        ..add(
+          (ByteData(4)..setUint32(0, bodyBytes.length, Endian.little))
+              .buffer
+              .asUint8List(),
+        )
+        ..add(bodyBytes))
+      .takeBytes();
+}
+
+Uint8List _buildTiffOrientation(int orientation, {required Endian endian}) {
+  final data = ByteData(26);
+  if (endian == Endian.little) {
+    data
+      ..setUint8(0, 0x49)
+      ..setUint8(1, 0x49);
+  } else {
+    data
+      ..setUint8(0, 0x4D)
+      ..setUint8(1, 0x4D);
+  }
+  data
+    ..setUint16(2, 42, endian)
+    ..setUint32(4, 8, endian)
+    ..setUint16(8, 1, endian)
+    ..setUint16(10, 0x0112, endian)
+    ..setUint16(12, 3, endian)
+    ..setUint32(14, 1, endian)
+    ..setUint16(18, orientation, endian)
+    ..setUint16(20, 0, endian)
+    ..setUint32(22, 0, endian);
+  return data.buffer.asUint8List();
+}
+
+Uint8List _minimalJpegWithApp1(
+  int width,
+  int height,
+  List<int> app1Payload,
+) {
+  final jpeg = _minimalJpeg(width, height);
+  final app1Header = ByteData(4)
+    ..setUint8(0, 0xFF)
+    ..setUint8(1, 0xE1)
+    ..setUint16(2, 2 + app1Payload.length, Endian.big);
+  return Uint8List.fromList([
+    0xFF,
+    0xD8,
+    ...app1Header.buffer.asUint8List(),
+    ...app1Payload,
+    ...jpeg.sublist(2),
+  ]);
+}
+
+Uint8List _minimalVp8xWithExif(
+  int width,
+  int height,
+  List<int> exifPayload,
+) {
+  final bits = ((width - 1) & 0x3FFF) | (((height - 1) & 0x3FFF) << 14);
+  final vp8lPayload = ByteData(5)
+    ..setUint8(0, 0x2F)
+    ..setUint32(1, bits, Endian.little);
+  final body = BytesBuilder()
+    ..add(ascii.encode('WEBP'))
+    ..add(ascii.encode('VP8X'))
+    ..add((ByteData(4)..setUint32(0, 10, Endian.little)).buffer.asUint8List())
+    ..add([
+      0x08, // EXIF flag
+      0,
+      0,
+      0,
+      (width - 1) & 0xFF,
+      ((width - 1) >> 8) & 0xFF,
+      ((width - 1) >> 16) & 0xFF,
+      (height - 1) & 0xFF,
+      ((height - 1) >> 8) & 0xFF,
+      ((height - 1) >> 16) & 0xFF,
+    ])
+    ..add(ascii.encode('VP8L'))
+    ..add((ByteData(4)..setUint32(0, 5, Endian.little)).buffer.asUint8List())
+    ..add(vp8lPayload.buffer.asUint8List())
+    ..addByte(0) // pad odd VP8L chunk length before EXIF chunk
+    ..add(ascii.encode('EXIF'))
+    ..add(
+      (ByteData(4)..setUint32(0, exifPayload.length, Endian.little))
+          .buffer
+          .asUint8List(),
+    )
+    ..add(exifPayload);
+  if (exifPayload.length.isOdd) {
+    body.addByte(0);
+  }
   final bodyBytes = body.takeBytes();
   return (BytesBuilder()
         ..add(ascii.encode('RIFF'))

@@ -1,0 +1,363 @@
+import 'package:flutter/cupertino.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hanassik/hanassik_store.dart';
+import 'package:hanassik/operations_models.dart';
+import 'package:hanassik/operations_view.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('registers staff and tracks a full asset lifecycle',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+    String? shownAssetId;
+    await tester.pumpWidget(CupertinoApp(
+      home: CupertinoPageScaffold(
+        child: SafeArea(
+          child: OperationsView(
+            store: store,
+            onStartWork: (_, {staffId, assetId}) {},
+            onShowWork: ({staffId, assetId}) => shownAssetId = assetId,
+          ),
+        ),
+      ),
+    ));
+
+    await _tap(tester, find.text('직원 등록'));
+    await tester.enterText(_field('code'), 'IT-042');
+    await tester.enterText(_field('name'), '김지원');
+    await _tap(tester, find.text('근무 형태 · 출근'));
+    await _tap(tester, find.text('원격'));
+    await _tap(tester, find.widgetWithText(CupertinoButton, '저장'));
+    expect(store.staff.single.location, WorkLocation.remote);
+    expect(find.text('김지원'), findsOneWidget);
+
+    await _tap(tester, find.text('IT 자산'));
+    await _tap(tester, find.text('자산 등록'));
+    await tester.enterText(_field('tag'), 'NB-042');
+    await tester.enterText(_field('name'), '지원 노트북');
+    await _tap(tester, find.widgetWithText(CupertinoButton, '저장'));
+    await _tap(tester, find.text('지원 노트북'));
+    expect(store.assets.single.condition, AssetCondition.available);
+    await store.startRun(
+      store.templates.first,
+      title: '지급 요청',
+      ticketId: 'HD-042',
+      assetId: store.assets.single.id,
+    );
+    await tester.pumpAndSettle();
+
+    await _tap(tester, find.text('직원에게 지급'));
+    await _tap(tester, find.text('김지원'));
+    await _tap(tester, find.text('관련 업무 · 연결 안 함'));
+    await _tap(tester, find.text('HD-042 · 지급 요청'));
+    await _tap(tester, find.widgetWithText(CupertinoButton, '직원에게 지급'));
+    expect(store.assets.single.assignedStaffId, store.staff.single.id);
+    expect(
+      store.assetEvents
+          .singleWhere((event) => event.kind == AssetEventKind.assigned)
+          .runId,
+      store.runs.single.id,
+    );
+    expect(find.textContaining('업무 HD-042 · 지급 요청'), findsOneWidget);
+
+    await _tap(tester, find.text('회수 접수'));
+    await _tap(tester, find.widgetWithText(CupertinoButton, '회수 접수'));
+    expect(store.assets.single.condition, AssetCondition.inspection);
+
+    await _tap(tester, find.text('점검 완료'));
+    await _tap(tester, find.widgetWithText(CupertinoButton, '점검 완료'));
+    expect(store.assets.single.condition, AssetCondition.available);
+
+    await _tap(tester, find.text('폐기 처리'));
+    await _tap(tester, find.widgetWithText(CupertinoButton, '폐기'));
+    expect(store.assets.single.condition, AssetCondition.retired);
+    expect(
+      store.assetEvents.map((event) => event.kind),
+      containsAll(AssetEventKind.values),
+    );
+
+    await _tap(tester, find.text('관련 업무 보기'));
+    expect(shownAssetId, store.assets.single.id);
+    expect(find.text('IT 자산 정보'), findsNothing);
+    expect(find.text('지원 노트북'), findsOneWidget);
+  });
+
+  testWidgets(
+      'edits existing staff and asset records and rejects duplicate staff code',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+
+    final firstStaff = await store.saveStaff(
+      code: 'IT-001',
+      name: '김민수',
+      team: '운영팀',
+      location: WorkLocation.office,
+      status: StaffStatus.active,
+    );
+    await store.saveStaff(
+      code: 'IT-002',
+      name: '이서연',
+      team: '보안팀',
+      location: WorkLocation.remote,
+      status: StaffStatus.active,
+    );
+    final asset = await store.saveAsset(
+      tag: 'NB-100',
+      name: '업무 노트북',
+      serial: 'SN-100',
+    );
+
+    await tester.pumpWidget(CupertinoApp(
+      home: CupertinoPageScaffold(
+        child: SafeArea(
+          child: OperationsView(
+            store: store,
+            onStartWork: (_, {staffId, assetId}) {},
+            onShowWork: ({staffId, assetId}) {},
+          ),
+        ),
+      ),
+    ));
+
+    await _tap(tester, find.text('김민수'));
+    await _tap(tester, find.text('직원 정보 수정'));
+
+    await _enterText(tester, _field('code'), 'IT-002');
+    await _tap(tester, find.widgetWithText(CupertinoButton, '저장'));
+    expect(find.text('이미 등록된 직원 번호입니다.'), findsOneWidget);
+    expect(find.text('직원 정보 수정'), findsOneWidget);
+    expect(store.staffById(firstStaff.id)!.code, 'IT-001');
+
+    await _enterText(tester, _field('code'), 'IT-010');
+    await _enterText(tester, _field('name'), '김민수 수정');
+    await _enterText(tester, _field('team'), '인프라팀');
+    await _enterText(tester, _field('note'), '재택 전환');
+    await _tap(tester, find.text('근무 형태 · 출근'));
+    await _tap(
+      tester,
+      find.widgetWithText(CupertinoActionSheetAction, '혼합'),
+    );
+    await _tap(tester, find.text('재직 상태 · 재직'));
+    await _tap(
+      tester,
+      find.widgetWithText(CupertinoActionSheetAction, '퇴사'),
+    );
+    await _tap(tester, find.widgetWithText(CupertinoButton, '저장'));
+
+    expect(find.text('이미 등록된 직원 번호입니다.'), findsNothing);
+    expect(find.text('김민수 수정'), findsOneWidget);
+    expect(find.text('IT-010'), findsOneWidget);
+    expect(find.text('인프라팀'), findsOneWidget);
+    expect(find.text('혼합'), findsOneWidget);
+    expect(find.text('퇴사'), findsOneWidget);
+    expect(find.text('재택 전환'), findsOneWidget);
+
+    final updatedStaff = store.staffById(firstStaff.id)!;
+    expect(updatedStaff.code, 'IT-010');
+    expect(updatedStaff.name, '김민수 수정');
+    expect(updatedStaff.team, '인프라팀');
+    expect(updatedStaff.location, WorkLocation.hybrid);
+    expect(updatedStaff.status, StaffStatus.departed);
+    expect(updatedStaff.note, '재택 전환');
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('IT 자산'));
+    await _tap(tester, find.text('업무 노트북'));
+    await _tap(tester, find.text('자산 정보 수정'));
+
+    await _enterText(tester, _field('tag'), 'NB-101');
+    await _enterText(tester, _field('name'), '업무 노트북 16');
+    await _enterText(tester, _field('serial'), 'SN-101-REV2');
+    await _enterText(tester, _field('note'), '배터리 교체 완료');
+    await _tap(tester, find.widgetWithText(CupertinoButton, '저장'));
+
+    expect(find.text('업무 노트북 16'), findsOneWidget);
+    expect(find.text('NB-101'), findsOneWidget);
+    expect(find.text('SN-101-REV2'), findsOneWidget);
+    expect(find.text('배터리 교체 완료'), findsOneWidget);
+
+    final updatedAsset = store.assetById(asset.id)!;
+    expect(updatedAsset.tag, 'NB-101');
+    expect(updatedAsset.name, '업무 노트북 16');
+    expect(updatedAsset.serial, 'SN-101-REV2');
+    expect(updatedAsset.note, '배터리 교체 완료');
+    expect(updatedAsset.condition, AssetCondition.available);
+  });
+
+  testWidgets(
+      'filters records, shows 회수할 자산 for departed staff, and starts offboarding work from assigned asset',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+
+    await store.saveStaff(
+      code: 'IT-101',
+      name: '강출근',
+      team: '총무팀',
+      location: WorkLocation.office,
+      status: StaffStatus.active,
+    );
+    await store.saveStaff(
+      code: 'IT-102',
+      name: '박원격',
+      team: '플랫폼팀',
+      location: WorkLocation.remote,
+      status: StaffStatus.active,
+    );
+    final departedStaff = await store.saveStaff(
+      code: 'IT-103',
+      name: '최퇴사',
+      team: '영업팀',
+      location: WorkLocation.hybrid,
+      status: StaffStatus.active,
+    );
+    final departedAsset = await store.saveAsset(
+      tag: 'NB-201',
+      name: '반납 대상 노트북',
+      serial: 'SN-201',
+    );
+    await store.saveAsset(
+      tag: 'NB-202',
+      name: '대기 노트북',
+      serial: 'SN-202',
+    );
+    await store.assignAsset(departedAsset.id, departedStaff.id);
+    await store.saveStaff(
+      id: departedStaff.id,
+      code: departedStaff.code,
+      name: departedStaff.name,
+      team: departedStaff.team,
+      location: departedStaff.location,
+      status: StaffStatus.departed,
+    );
+
+    String? startedTemplateId;
+    String? startedStaffId;
+    String? startedAssetId;
+    await tester.pumpWidget(CupertinoApp(
+      home: CupertinoPageScaffold(
+        child: SafeArea(
+          child: OperationsView(
+            store: store,
+            onStartWork: (templateId, {staffId, assetId}) {
+              startedTemplateId = templateId;
+              startedStaffId = staffId;
+              startedAssetId = assetId;
+            },
+            onShowWork: ({staffId, assetId}) {},
+          ),
+        ),
+      ),
+    ));
+
+    final searchField = find.descendant(
+      of: find.byKey(const Key('operations_search')),
+      matching: find.byType(CupertinoTextField),
+    );
+
+    expect(find.text('강출근'), findsOneWidget);
+    expect(find.text('박원격'), findsOneWidget);
+    expect(find.text('최퇴사'), findsOneWidget);
+
+    await _tap(tester, find.text('필터 · 전체'));
+    await _tap(
+      tester,
+      find.widgetWithText(CupertinoActionSheetAction, '원격·혼합'),
+    );
+    expect(find.text('박원격'), findsOneWidget);
+    expect(find.text('강출근'), findsNothing);
+    expect(find.text('최퇴사'), findsNothing);
+
+    await _tap(tester, find.text('필터 · 원격·혼합'));
+    await _tap(
+      tester,
+      find.widgetWithText(CupertinoActionSheetAction, '퇴사'),
+    );
+    expect(find.text('최퇴사'), findsOneWidget);
+    expect(find.text('강출근'), findsNothing);
+    expect(find.text('박원격'), findsNothing);
+
+    await _enterText(tester, searchField, '없는직원');
+    expect(find.text('일치하는 기록이 없습니다'), findsOneWidget);
+    expect(find.text('최퇴사'), findsNothing);
+
+    await _enterText(tester, searchField, 'IT-103');
+    expect(find.text('최퇴사'), findsOneWidget);
+
+    await _tap(tester, find.text('최퇴사'));
+    expect(find.text('회수할 자산'), findsOneWidget);
+    expect(find.text('지급된 자산'), findsNothing);
+    expect(find.text('반납 대상 노트북'), findsOneWidget);
+    expect(find.textContaining('회수 필요'), findsOneWidget);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('IT 자산'));
+    expect(find.text('반납 대상 노트북'), findsOneWidget);
+    expect(find.text('대기 노트북'), findsOneWidget);
+
+    await _tap(tester, find.text('필터 · 전체'));
+    await _tap(
+      tester,
+      find.widgetWithText(CupertinoActionSheetAction, '지급 가능'),
+    );
+    expect(find.text('대기 노트북'), findsOneWidget);
+    expect(find.text('반납 대상 노트북'), findsNothing);
+
+    await _tap(tester, find.text('필터 · 지급 가능'));
+    await _tap(
+      tester,
+      find.widgetWithText(CupertinoActionSheetAction, '지급 중'),
+    );
+    expect(find.text('반납 대상 노트북'), findsOneWidget);
+    expect(find.text('대기 노트북'), findsNothing);
+
+    await _enterText(tester, searchField, 'SN-202');
+    expect(find.text('일치하는 기록이 없습니다'), findsOneWidget);
+
+    await _enterText(tester, searchField, 'SN-201');
+    expect(find.text('반납 대상 노트북'), findsOneWidget);
+
+    await _tap(tester, find.text('반납 대상 노트북'));
+    expect(find.text('최퇴사 · IT-103 · 퇴사 · 회수 필요'), findsOneWidget);
+
+    await _tap(tester, find.text('자산 지원 업무 시작'));
+    final offboardingAction = find.widgetWithText(
+      CupertinoActionSheetAction,
+      '퇴사자 계정 회수 · 자산 반납',
+    );
+    expect(offboardingAction, findsOneWidget);
+    await _tap(tester, offboardingAction);
+
+    expect(startedTemplateId, 'helpdesk-offboarding');
+    expect(startedAssetId, departedAsset.id);
+    expect(startedStaffId, departedStaff.id);
+    expect(find.text('IT 자산 정보'), findsNothing);
+  });
+}
+
+Finder _field(String name) => find.byKey(ValueKey('operations_field_$name'));
+
+Future<void> _enterText(
+  WidgetTester tester,
+  Finder finder,
+  String text,
+) async {
+  await tester.ensureVisible(finder);
+  await tester.enterText(finder, text);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _tap(WidgetTester tester, Finder finder) async {
+  await tester.ensureVisible(finder);
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
