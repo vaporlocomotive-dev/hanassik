@@ -64,7 +64,10 @@ const _brandTint = CupertinoDynamicColor.withBrightness(
 );
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, @visibleForTesting this.loadStore});
+
+  @visibleForTesting
+  final Future<HanassikStore> Function()? loadStore;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -76,12 +79,12 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    _storeFuture = HanassikStore.load();
+    _storeFuture = (widget.loadStore ?? HanassikStore.load)();
   }
 
   void _reloadStore() {
     setState(() {
-      _storeFuture = HanassikStore.load();
+      _storeFuture = (widget.loadStore ?? HanassikStore.load)();
     });
   }
 

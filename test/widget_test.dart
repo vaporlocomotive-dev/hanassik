@@ -8,6 +8,7 @@ import 'package:file_picker/file_picker.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hanassik/attachment_guard.dart';
 import 'package:hanassik/hanassik_store.dart';
@@ -412,6 +413,48 @@ void main() {
     await tester.pumpWidget(const HanassikApp());
     await tester.pumpAndSettle();
     expect(find.text('하나씩'), findsOneWidget);
+  });
+
+  testWidgets('HomeScreen retries store loading when retry is tapped',
+      (tester) async {
+    var loadAttempts = 0;
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        localizationsDelegates: const [
+          // ignore: deprecated_member_use
+          GlobalCupertinoLocalizations.delegate,
+          // ignore: deprecated_member_use
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+        ],
+        supportedLocales: const [
+          Locale('ko'),
+          Locale('en'),
+        ],
+        home: HomeScreen(
+          loadStore: () async {
+            loadAttempts++;
+            if (loadAttempts == 1) {
+              throw StateError('load failed');
+            }
+            return HanassikStore.load();
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(loadAttempts, 1);
+    expect(find.byType(LoadErrorState), findsOneWidget);
+    expect(find.text('다시 시도'), findsOneWidget);
+
+    await tester.tap(find.text('다시 시도'));
+    await tester.pumpAndSettle();
+
+    expect(loadAttempts, 2);
+    expect(find.byType(LoadErrorState), findsNothing);
+    expect(find.byType(HanassikHome), findsOneWidget);
   });
 
   testWidgets('starts remote support and finds work from the employee record',

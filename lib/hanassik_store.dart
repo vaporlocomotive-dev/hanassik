@@ -2843,7 +2843,7 @@ class HanassikStore extends ChangeNotifier {
   }
 
   static bool _isIsoBmffHeic(Uint8List bytes) {
-    if (bytes.length < 12 ||
+    if (bytes.length < 16 ||
         bytes[4] != 0x66 ||
         bytes[5] != 0x74 ||
         bytes[6] != 0x79 ||
@@ -2862,18 +2862,18 @@ class HanassikStore extends ChangeNotifier {
       majorOffset = 8;
       compatStart = 16;
     } else if (boxSize == 1) {
-      if (bytes.length < 20) {
+      if (bytes.length < 24) {
         return false;
       }
       final sizeHigh = data.getUint32(8, Endian.big);
       final sizeLow = data.getUint32(12, Endian.big);
-      if (sizeHigh != 0 || sizeLow < 20 || sizeLow > bytes.length) {
+      if (sizeHigh != 0 || sizeLow < 24 || sizeLow > bytes.length) {
         return false;
       }
       boxEnd = sizeLow;
       majorOffset = 16;
       compatStart = 24;
-    } else if (boxSize >= 12) {
+    } else if (boxSize >= 16) {
       if (boxSize > bytes.length) {
         return false;
       }
@@ -2884,7 +2884,7 @@ class HanassikStore extends ChangeNotifier {
       return false;
     }
 
-    if (majorOffset + 4 > boxEnd) {
+    if (compatStart > boxEnd) {
       return false;
     }
 
