@@ -70,7 +70,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(saveButton);
     await tester.pumpAndSettle();
-    expect(find.text('기록 내용을 입력하세요.'), findsOneWidget);
+    expect(find.text('장애 기록은 1~600자로 입력하세요.'), findsOneWidget);
 
     await tester.tap(find.text('결과'));
     await tester.enterText(textField, '  사용자와 인쇄 정상 확인  ');
@@ -231,6 +231,250 @@ void main() {
       reloaded.runs.single.troubleshooting.last.text,
       '스풀러 재시작 후 정상 출력 확인',
     );
+  });
+
+  testWidgets(
+      'resets draft editor and ignores stale save completion when run changes',
+      (tester) async {
+    final staleSave = Completer<void>();
+    var activeRun = WorkRun(
+      id: 'run-a',
+      title: '첫 번째 업무',
+      templateTitle: '장애 대응',
+      steps: const ['확인'],
+      checked: const [false],
+      startedAt: DateTime(2026, 11, 25, 9),
+    );
+    final nextRun = WorkRun(
+      id: 'run-b',
+      title: '두 번째 업무',
+      templateTitle: '장애 대응',
+      steps: const ['확인'],
+      checked: const [false],
+      startedAt: DateTime(2026, 11, 25, 10),
+    );
+    late StateSetter rebuildParent;
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: CupertinoPageScaffold(
+          child: StatefulBuilder(
+            builder: (context, setState) {
+              rebuildParent = setState;
+              return ListView(
+                children: [
+                  TroubleshootingSection(
+                    run: activeRun,
+                    onAdd: (_, __) => staleSave.future,
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('troubleshooting_add')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('troubleshooting_text')),
+      '첫 번째 업무 임시 초안',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('troubleshooting_save')));
+    await tester.pump();
+
+    // Switch to another run while the previous save is still in flight.
+    rebuildParent(() => activeRun = nextRun);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('troubleshooting_text')), findsNothing);
+    expect(find.byKey(const ValueKey('troubleshooting_add')), findsOneWidget);
+
+    // Open the editor on run-b and type a new draft; stale error from run-a
+    // must not overwrite run-b's state.
+    await tester.tap(find.byKey(const ValueKey('troubleshooting_add')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('troubleshooting_text')),
+      '두 번째 업무 초안',
+    );
+    await tester.pumpAndSettle();
+
+    staleSave.completeError(StateError('stale failure'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('기록을 저장하지 못했습니다.'), findsNothing);
+    expect(
+      tester
+          .widget<CupertinoTextField>(
+            find.byKey(const ValueKey('troubleshooting_text')),
+          )
+          .controller!
+          .text,
+      '두 번째 업무 초안',
+    );
+  });
+
+  testWidgets(
+      'rejects control and BiDi-only text locally without calling onAdd',
+      (tester) async {
+    var addCalls = 0;
+    final run = WorkRun(
+      id: 'run-bidi',
+      title: '제어문자 확인',
+      templateTitle: '장애 대응',
+      steps: const ['확인'],
+      checked: const [false],
+      startedAt: DateTime(2026, 11, 25, 9),
+    );
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: CupertinoPageScaffold(
+          child: ListView(
+            children: [
+              TroubleshootingSection(
+                run: run,
+                onAdd: (_, __) async {
+                  addCalls++;
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('troubleshooting_add')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('troubleshooting_text')),
+      '\u200E\u202E   ',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('troubleshooting_save')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('장애 기록은 1~600자로 입력하세요.'), findsOneWidget);
+    expect(addCalls, 0);
+  });
+
+  testWidgets(
+      'accepts 600-char text containing CRLF and passes normalized LF text to onAdd',
+      (tester) async {
+    TroubleshootingStage? capturedStage;
+    String? capturedText;
+    final run = WorkRun(
+      id: 'run-crlf',
+      title: '줄바꿈 정규화 확인',
+      templateTitle: '장애 대응',
+      steps: const ['확인'],
+      checked: const [false],
+      startedAt: DateTime(2026, 11, 25, 9),
+    );
+
+    final rawText =
+        '${'a' * (HanassikStore.maxTroubleshootingTextLength - 2)}\r\nb';
+    final expectedText =
+        '${'a' * (HanassikStore.maxTroubleshootingTextLength - 2)}\nb';
+    expect(rawText.length, HanassikStore.maxTroubleshootingTextLength + 1);
+    expect(expectedText.length, HanassikStore.maxTroubleshootingTextLength);
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: CupertinoPageScaffold(
+          child: ListView(
+            children: [
+              TroubleshootingSection(
+                run: run,
+                onAdd: (stage, text) async {
+                  capturedStage = stage;
+                  capturedText = text;
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    final textField = find.byKey(const ValueKey('troubleshooting_text'));
+    await tester.tap(find.byKey(const ValueKey('troubleshooting_add')));
+    await tester.pumpAndSettle();
+    await tester.enterText(textField, rawText);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<CupertinoTextField>(textField).controller!.text,
+      rawText,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('troubleshooting_save')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('장애 기록은 1~600자로 입력하세요.'), findsNothing);
+    expect(capturedStage, TroubleshootingStage.symptom);
+    expect(capturedText, expectedText);
+    expect(textField, findsNothing);
+  });
+
+  testWidgets(
+      'uses dark primaryContrastingColor for saving activity indicator in dark mode',
+      (tester) async {
+    final pendingSave = Completer<void>();
+    final run = WorkRun(
+      id: 'run-dark',
+      title: '다크 모드 확인',
+      templateTitle: '장애 대응',
+      steps: const ['확인'],
+      checked: const [false],
+      startedAt: DateTime(2026, 11, 25, 9),
+    );
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        theme: const CupertinoThemeData(
+          brightness: Brightness.dark,
+          primaryColor: CupertinoDynamicColor.withBrightness(
+            color: Color(0xFF2F6B4F),
+            darkColor: Color(0xFF78CDA2),
+          ),
+          primaryContrastingColor: CupertinoDynamicColor.withBrightness(
+            color: CupertinoColors.white,
+            darkColor: Color(0xFF0D100E),
+          ),
+        ),
+        home: CupertinoPageScaffold(
+          child: ListView(
+            children: [
+              TroubleshootingSection(
+                run: run,
+                onAdd: (_, __) => pendingSave.future,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('troubleshooting_add')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('troubleshooting_text')),
+      '다크 모드 저장 확인',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('troubleshooting_save')));
+    await tester.pump();
+
+    final indicator = tester.widget<CupertinoActivityIndicator>(
+      find.byType(CupertinoActivityIndicator),
+    );
+    expect(indicator.color?.toARGB32(), 0xFF0D100E);
+
+    pendingSave.complete();
+    await tester.pumpAndSettle();
   });
 }
 

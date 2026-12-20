@@ -93,29 +93,29 @@ class _OperationsData {
         if (record == null) {
           return null;
         }
-        final sanitizedCode = HanassikStore.sanitizeSingleLineText(
+        final sanitizedCode = HanassikStore.trySanitizeText(
           record.code,
-          maxLength: HanassikStore.maxStaffCodeLength + 2,
+          maxLength: HanassikStore.maxStaffCodeLength,
         );
-        final sanitizedName = HanassikStore.sanitizeSingleLineText(
+        final sanitizedName = HanassikStore.trySanitizeText(
           record.name,
-          maxLength: HanassikStore.maxStaffNameLength + 2,
+          maxLength: HanassikStore.maxStaffNameLength,
         );
-        final sanitizedTeam = HanassikStore.sanitizeSingleLineText(
+        final sanitizedTeam = HanassikStore.trySanitizeText(
           record.team,
-          maxLength: HanassikStore.maxStaffTeamLength + 2,
+          maxLength: HanassikStore.maxStaffTeamLength,
         );
-        final sanitizedNote = HanassikStore._sanitizeBoundedText(
+        final sanitizedNote = HanassikStore.trySanitizeText(
           record.note,
-          HanassikStore.maxOperationsNoteLength + 2,
+          maxLength: HanassikStore.maxOperationsNoteLength,
           allowNewlines: true,
         );
-        if (sanitizedCode.isEmpty ||
-            sanitizedName.isEmpty ||
-            sanitizedCode.length > HanassikStore.maxStaffCodeLength ||
-            sanitizedName.length > HanassikStore.maxStaffNameLength ||
-            sanitizedTeam.length > HanassikStore.maxStaffTeamLength ||
-            sanitizedNote.length > HanassikStore.maxOperationsNoteLength) {
+        if (sanitizedCode == null ||
+            sanitizedName == null ||
+            sanitizedTeam == null ||
+            sanitizedNote == null ||
+            sanitizedCode.isEmpty ||
+            sanitizedName.isEmpty) {
           return null;
         }
 
@@ -159,42 +159,41 @@ class _OperationsData {
         if (record == null) {
           return null;
         }
-        final sanitizedTag = HanassikStore.sanitizeSingleLineText(
+        final sanitizedTag = HanassikStore.trySanitizeText(
           record.tag,
-          maxLength: HanassikStore.maxAssetTagLength + 2,
+          maxLength: HanassikStore.maxAssetTagLength,
         );
-        final sanitizedName = HanassikStore.sanitizeSingleLineText(
+        final sanitizedName = HanassikStore.trySanitizeText(
           record.name,
-          maxLength: HanassikStore.maxAssetRecordNameLength + 2,
+          maxLength: HanassikStore.maxAssetRecordNameLength,
         );
-        final sanitizedSerial = HanassikStore.sanitizeSingleLineText(
+        final sanitizedSerial = HanassikStore.trySanitizeText(
           record.serial,
-          maxLength: HanassikStore.maxAssetSerialLength + 2,
+          maxLength: HanassikStore.maxAssetSerialLength,
         );
-        final sanitizedNote = HanassikStore._sanitizeBoundedText(
+        final sanitizedNote = HanassikStore.trySanitizeText(
           record.note,
-          HanassikStore.maxOperationsNoteLength + 2,
+          maxLength: HanassikStore.maxOperationsNoteLength,
           allowNewlines: true,
         );
         final rawStaffId = record.assignedStaffId;
         String? sanitizedStaffId;
         if (rawStaffId != null) {
-          final cleaned = HanassikStore.sanitizeSingleLineText(
+          final cleaned = HanassikStore.trySanitizeText(
             rawStaffId,
-            maxLength: HanassikStore._maxReferenceLength + 2,
+            maxLength: HanassikStore._maxReferenceLength,
           );
-          if (cleaned.isEmpty ||
-              cleaned.length > HanassikStore._maxReferenceLength) {
+          if (cleaned == null || cleaned.isEmpty) {
             return null;
           }
           sanitizedStaffId = cleaned;
         }
-        if (sanitizedTag.isEmpty ||
-            sanitizedName.isEmpty ||
-            sanitizedTag.length > HanassikStore.maxAssetTagLength ||
-            sanitizedName.length > HanassikStore.maxAssetRecordNameLength ||
-            sanitizedSerial.length > HanassikStore.maxAssetSerialLength ||
-            sanitizedNote.length > HanassikStore.maxOperationsNoteLength) {
+        if (sanitizedTag == null ||
+            sanitizedName == null ||
+            sanitizedSerial == null ||
+            sanitizedNote == null ||
+            sanitizedTag.isEmpty ||
+            sanitizedName.isEmpty) {
           return null;
         }
 
@@ -259,16 +258,16 @@ class _OperationsData {
         if (record == null) {
           return null;
         }
-        final sanitizedNote = HanassikStore._sanitizeBoundedText(
+        final sanitizedNote = HanassikStore.trySanitizeText(
           record.note,
-          HanassikStore.maxOperationsNoteLength + 2,
+          maxLength: HanassikStore.maxOperationsNoteLength,
           allowNewlines: true,
         );
         if ((record.staffId != null &&
                 HanassikStore._readReference(record.staffId) == null) ||
             (record.runId != null &&
                 HanassikStore._readReference(record.runId) == null) ||
-            sanitizedNote.length > HanassikStore.maxOperationsNoteLength ||
+            sanitizedNote == null ||
             !assetIds.contains(record.assetId) ||
             !eventIds.add(record.id)) {
           return null;
@@ -658,7 +657,7 @@ _OperationsData _compactOperationsToBudget(
   final keptAssets = List<AssetRecord>.from(data.assets);
   final keptEvents = List<AssetEvent>.from(data.events);
 
-  const wrapperChars = 35; // {"staff":[],"assets":[],"events":[]}
+  const wrapperChars = 36; // {"staff":[],"assets":[],"events":[]}
   var totalChars = wrapperChars;
   var totalBytes = wrapperChars;
 
@@ -741,19 +740,34 @@ _OperationsData _compactOperationsToBudget(
     totalBytes -= removedBytes + comma;
   }
 
-  var candidate = _OperationsData(
+  while ((keptEvents.isNotEmpty ||
+          keptAssets.isNotEmpty ||
+          keptStaff.isNotEmpty) &&
+      !HanassikStore._fitsSingleKeyWriteLimit(
+        jsonEncode(
+          _OperationsData(
+            staff: keptStaff,
+            assets: keptAssets,
+            events: keptEvents,
+          ).toJson(),
+        ),
+        maxChars: HanassikStore.maxOperationsStorageLength,
+        maxBytes: maxAllowedBytes,
+      )) {
+    if (keptEvents.isNotEmpty) {
+      keptEvents.removeAt(0);
+    } else if (keptAssets.isNotEmpty) {
+      keptAssets.removeLast();
+    } else {
+      keptStaff.removeLast();
+    }
+  }
+
+  return _OperationsData(
     staff: List.unmodifiable(keptStaff),
     assets: List.unmodifiable(keptAssets),
     events: List.unmodifiable(keptEvents),
   );
-  if (!HanassikStore._fitsSingleKeyWriteLimit(
-    jsonEncode(candidate.toJson()),
-    maxChars: HanassikStore.maxOperationsStorageLength,
-    maxBytes: maxAllowedBytes,
-  )) {
-    candidate = const _OperationsData();
-  }
-  return candidate;
 }
 
 _StorageList<T> _readOperationsList<T>(
@@ -793,16 +807,16 @@ String _operationsText(
   bool requiredValue = false,
   bool allowNewlines = false,
 }) {
-  final text = HanassikStore._sanitizeBoundedText(
+  final text = HanassikStore.trySanitizeText(
     value,
-    limit + 2,
+    maxLength: limit,
     allowNewlines: allowNewlines,
   );
+  if (text == null) {
+    throw OperationsException('$label 항목의 길이는 최대 $limit 글자입니다.');
+  }
   if (requiredValue && text.isEmpty) {
     throw OperationsException('$label 항목을 입력하세요.');
-  }
-  if (text.length > limit) {
-    throw OperationsException('$label 항목의 길이는 최대 $limit 글자입니다.');
   }
   return text;
 }

@@ -3680,6 +3680,198 @@ void main() {
     expect(recovered.assets, isEmpty);
     expect(recovered.assetEvents, isEmpty);
   });
+
+  test(
+      'trySanitizeText handles trailing spaces, surrogate boundaries, overflow, scan cap, and leading lone surrogates',
+      () {
+    // Trailing and leading whitespace within the limit are trimmed cleanly.
+    expect(HanassikStore.trySanitizeText('abcde   ', maxLength: 5), 'abcde');
+    expect(HanassikStore.trySanitizeText('   abcde   ', maxLength: 5), 'abcde');
+    expect(
+      HanassikStore.trySanitizeText('abcde${' ' * 20}', maxLength: 5),
+      'abcde',
+    );
+    expect(HanassikStore.trySanitizeText('   ', maxLength: 5), '');
+
+    // Surrogate pairs (2 UTF-16 code units) fit at the exact boundary and fail
+    // when crossing the boundary.
+    expect(HanassikStore.trySanitizeText('abc😀', maxLength: 5), 'abc😀');
+    expect(HanassikStore.trySanitizeText('abcd😀', maxLength: 5), isNull);
+    expect(HanassikStore.trySanitizeText('ab 😀', maxLength: 5), 'ab 😀');
+    expect(HanassikStore.trySanitizeText('ab  😀', maxLength: 5), isNull);
+
+    // Interior whitespace counts toward maxLength when followed by content.
+    expect(HanassikStore.trySanitizeText('ab   cd', maxLength: 6), isNull);
+    expect(HanassikStore.trySanitizeText('abcde  f', maxLength: 5), isNull);
+    expect(
+      HanassikStore.trySanitizeText('ab${' ' * 10}c', maxLength: 5),
+      isNull,
+    );
+
+    // Inputs exceeding the scan cap or non-positive maxLength return null.
+    expect(
+      HanassikStore.trySanitizeText(
+        ' ' * (HanassikStore.maxRawTextScanLength + 1),
+        maxLength: 5,
+      ),
+      isNull,
+    );
+    expect(
+      HanassikStore.trySanitizeText('${' ' * (600 * 8)}a', maxLength: 600),
+      isNull,
+    );
+    expect(HanassikStore.trySanitizeText('a', maxLength: 0), isNull);
+
+    // Leading lone surrogates followed by whitespace do not leak leading
+    // whitespace or falsely overflow maxLength.
+    expect(HanassikStore.trySanitizeText('\uD800 abc', maxLength: 10), 'abc');
+    expect(
+      HanassikStore.trySanitizeText(
+        '\uDC00\n\tabc',
+        maxLength: 10,
+        allowNewlines: true,
+      ),
+      'abc',
+    );
+    expect(
+      HanassikStore.trySanitizeText('\uD800${' ' * 10}a', maxLength: 10),
+      'a',
+    );
+    expect(
+      HanassikStore.sanitizeSingleLineText('\uD800${' ' * 8}abc', maxLength: 8),
+      'abc',
+    );
+  });
+
+  test(
+      'addTroubleshootingEntry and _normalizeId reject over-length text with whitespace or surrogates at boundary',
+      () async {
+    final store = await HanassikStore.load();
+    await store.startRun(store.templates.first);
+    final runId = store.runs.single.id;
+
+    final overEntry =
+        '${'가' * HanassikStore.maxTroubleshootingTextLength}  초과내용';
+    await expectLater(
+      store.addTroubleshootingEntry(
+        runId,
+        TroubleshootingStage.symptom,
+        overEntry,
+      ),
+      throwsA(isA<OperationsException>()),
+    );
+    expect(store.runs.single.troubleshooting, isEmpty);
+
+    // Surrogate pair crossing the maxTroubleshootingTextLength boundary fails.
+    final surrogateOverEntry =
+        '${'가' * (HanassikStore.maxTroubleshootingTextLength - 1)}😀';
+    await expectLater(
+      store.addTroubleshootingEntry(
+        runId,
+        TroubleshootingStage.symptom,
+        surrogateOverEntry,
+      ),
+      throwsA(isA<OperationsException>()),
+    );
+    expect(store.runs.single.troubleshooting, isEmpty);
+
+    // Trailing whitespace alone within the limit still succeeds.
+    await store.addTroubleshootingEntry(
+      runId,
+      TroubleshootingStage.symptom,
+      '${'가' * HanassikStore.maxTroubleshootingTextLength}   ',
+    );
+    expect(
+      store.runs.single.troubleshooting.single.text,
+      '가' * HanassikStore.maxTroubleshootingTextLength,
+    );
+
+    // Surrogate pair fitting at the exact boundary and lone surrogate + leading
+    // whitespace both sanitize cleanly.
+    final exactSurrogateEntry =
+        '${'가' * (HanassikStore.maxTroubleshootingTextLength - 2)}😀';
+    await store.addTroubleshootingEntry(
+      runId,
+      TroubleshootingStage.diagnosis,
+      exactSurrogateEntry,
+    );
+    await store.addTroubleshootingEntry(
+      runId,
+      TroubleshootingStage.action,
+      '\uD800  장애 확인',
+    );
+    expect(store.runs.single.troubleshooting[1].text, exactSurrogateEntry);
+    expect(store.runs.single.troubleshooting[2].text, '장애 확인');
+
+    // Storage recovery replaces an over-length ID that has whitespace at the
+    // boundary rather than truncating it to maxIdLength.
+    final overId = '${'x' * HanassikStore.maxIdLength}  suffix';
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': true,
+      _templatesKey: jsonEncode([
+        {
+          'id': overId,
+          'title': '경계 ID 템플릿',
+          'steps': ['확인'],
+        },
+      ]),
+    });
+    final recovered = await HanassikStore.load();
+    expect(recovered.recoveredFromStorage, isTrue);
+    expect(
+      recovered.templates.single.id,
+      isNot('x' * HanassikStore.maxIdLength),
+    );
+  });
+
+  test(
+      'completing a run with future startedAt clamps endedAt for clean reload and backup round-trip',
+      () async {
+    final futureStart = DateTime.now().toUtc().add(const Duration(minutes: 10));
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': true,
+      _templatesKey: '[]',
+      _runsKey: jsonEncode([
+        {
+          'id': 'run-clock-skew',
+          'title': '시계 오차 업무',
+          'templateTitle': '시계 오차 업무',
+          'note': '',
+          'ticketId': '',
+          'requester': '',
+          'asset': '',
+          'priority': 'normal',
+          'isWaiting': false,
+          'steps': ['단계 1'],
+          'checked': [false],
+          'attachments': <Object>[],
+          'startedAt': futureStart.toIso8601String(),
+          'endedAt': null,
+        },
+      ]),
+    });
+
+    final store = await HanassikStore.load();
+    expect(store.recoveredFromStorage, isFalse);
+
+    await store.toggleStep('run-clock-skew', 0, true);
+    final completed = store.runs.single;
+    expect(completed.isDone, isTrue);
+    expect(completed.endedAt, completed.startedAt);
+    expect(completed.endedAt!.isBefore(completed.startedAt), isFalse);
+
+    final reloaded = await HanassikStore.load();
+    expect(reloaded.recoveredFromStorage, isFalse);
+
+    final backup = store.exportBackup();
+    SharedPreferences.setMockInitialValues({});
+    final restored = await HanassikStore.load();
+    expect(
+      await restored.importBackup(backup),
+      (templates: 0, runs: 1, staff: 0, assets: 0),
+    );
+    expect(restored.runs.single.id, 'run-clock-skew');
+  });
 }
 
 class _SpySharedPreferences implements SharedPreferences {

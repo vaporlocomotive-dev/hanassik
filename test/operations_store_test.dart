@@ -448,4 +448,198 @@ void main() {
     expect(store.staff.single.id, staff.id);
     expect(store.assets.single.id, asset.id);
   });
+
+  test(
+      'rejects over-length operations text with whitespace or surrogates at boundary instead of truncating',
+      () async {
+    final store = await HanassikStore.load();
+    final overCode = '${'A' * HanassikStore.maxStaffCodeLength}  EXTRA';
+    final overTag = '${'B' * HanassikStore.maxAssetTagLength}  EXTRA';
+    final overNote = '${'C' * HanassikStore.maxOperationsNoteLength}  EXTRA';
+    final surrogateOverCode =
+        '${'A' * (HanassikStore.maxStaffCodeLength - 1)}😀';
+    final surrogateOverTag = '${'B' * (HanassikStore.maxAssetTagLength - 1)}😀';
+
+    await expectLater(
+      store.saveStaff(code: overCode, name: '홍길동'),
+      throwsA(isA<OperationsException>()),
+    );
+    await expectLater(
+      store.saveStaff(code: surrogateOverCode, name: '홍길동'),
+      throwsA(isA<OperationsException>()),
+    );
+    await expectLater(
+      store.saveAsset(tag: overTag, name: '노트북'),
+      throwsA(isA<OperationsException>()),
+    );
+    await expectLater(
+      store.saveAsset(tag: surrogateOverTag, name: '노트북'),
+      throwsA(isA<OperationsException>()),
+    );
+    final staff = await store.saveStaff(
+      code: '${'A' * HanassikStore.maxStaffCodeLength}   ',
+      name: '정상직원',
+    );
+    final asset = await store.saveAsset(tag: 'PC-BOUNDARY', name: '정상장비');
+    expect(staff.code, 'A' * HanassikStore.maxStaffCodeLength);
+
+    await expectLater(
+      store.assignAsset(asset.id, staff.id, note: overNote),
+      throwsA(isA<OperationsException>()),
+    );
+    expect(store.assets.single.condition, AssetCondition.available);
+
+    // Storage recovery also drops over-length records with boundary whitespace
+    // or surrogate pairs rather than silently truncating them.
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': true,
+      'hanassik.templates': '[]',
+      'hanassik.operations': jsonEncode({
+        'staff': [
+          {
+            'id': 's-over',
+            'code': overCode,
+            'name': '초과사번',
+            'team': '',
+            'location': 'office',
+            'status': 'active',
+            'note': '',
+          },
+          {
+            'id': 's-surrogate',
+            'code': surrogateOverCode,
+            'name': '서로게이트초과',
+            'team': '',
+            'location': 'office',
+            'status': 'active',
+            'note': '',
+          },
+        ],
+        'assets': [
+          {
+            'id': 'a-over',
+            'tag': overTag,
+            'name': '초과태그',
+            'serial': '',
+            'note': '',
+            'condition': 'available',
+            'assignedStaffId': null,
+          },
+          {
+            'id': 'a-surrogate',
+            'tag': surrogateOverTag,
+            'name': '서로게이트장비',
+            'serial': '',
+            'note': '',
+            'condition': 'available',
+            'assignedStaffId': null,
+          },
+        ],
+        'events': <Object>[],
+      }),
+    });
+    final recovered = await HanassikStore.load();
+    expect(recovered.recoveredFromStorage, isTrue);
+    expect(recovered.staff, isEmpty);
+    expect(recovered.assets, isEmpty);
+  });
+
+  test(
+      'operations budget compaction accounts for exact 36-byte wrapper and trims non-destructively',
+      () async {
+    const staff1 = SupportStaff(
+      id: 's-1',
+      code: 'E-01',
+      name: '김하나',
+      team: '운영',
+      location: WorkLocation.office,
+      status: StaffStatus.active,
+      note: '',
+    );
+    const staff2 = SupportStaff(
+      id: 's-2',
+      code: 'E-02',
+      name: '이둘',
+      team: '운영',
+      location: WorkLocation.remote,
+      status: StaffStatus.active,
+      note: '',
+    );
+    const staff3 = SupportStaff(
+      id: 's-3',
+      code: 'E-03',
+      name: '박셋',
+      team: '보안',
+      location: WorkLocation.hybrid,
+      status: StaffStatus.active,
+      note: '',
+    );
+
+    final twoStaffJson = jsonEncode({
+      'staff': [staff1.toJson(), staff2.toJson()],
+      'assets': <Object>[],
+      'events': <Object>[],
+    });
+    final threeStaffJson = jsonEncode({
+      'staff': [staff1.toJson(), staff2.toJson(), staff3.toJson()],
+      'assets': <Object>[],
+      'events': <Object>[],
+    });
+    final templatesBytes = HanassikStore.utf8ByteLength('[]');
+    final runsBytes = HanassikStore.utf8ByteLength('[]');
+    final twoStaffBytes = HanassikStore.utf8ByteLength(twoStaffJson);
+    final exactBudget = templatesBytes + runsBytes + twoStaffBytes;
+
+    // 1. Exact 2-staff budget keeps both staff1 and staff2 without wiping.
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': true,
+      'hanassik.templates': '[]',
+      'hanassik.runs': '[]',
+      'hanassik.operations': threeStaffJson,
+    });
+
+    final store = await HanassikStore.load(maxTotalStorageBytes: exactBudget);
+    expect(store.recoveredFromStorage, isTrue);
+    expect(store.staff, hasLength(2));
+    expect(store.staff.map((person) => person.id), ['s-1', 's-2']);
+
+    final prefs = await SharedPreferences.getInstance();
+    final savedOps = prefs.getString('hanassik.operations')!;
+    expect(
+      HanassikStore.utf8ByteLength(savedOps),
+      lessThanOrEqualTo(exactBudget - 4),
+    );
+    expect(HanassikStore.utf8ByteLength(savedOps), twoStaffBytes);
+
+    final reloaded = await HanassikStore.load(
+      maxTotalStorageBytes: exactBudget,
+    );
+    expect(reloaded.recoveredFromStorage, isFalse);
+    expect(reloaded.staff, hasLength(2));
+
+    // 2. One byte below the 2-staff JSON (where wrapperChars=35 under-counted
+    // by 1 byte and destructively wiped all staff to empty) trims cleanly to 1
+    // staff record instead of wiping to 0.
+    final oneByteShortBudget = exactBudget - 1;
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': true,
+      'hanassik.templates': '[]',
+      'hanassik.runs': '[]',
+      'hanassik.operations': threeStaffJson,
+    });
+
+    final trimmed = await HanassikStore.load(
+      maxTotalStorageBytes: oneByteShortBudget,
+    );
+    expect(trimmed.recoveredFromStorage, isTrue);
+    expect(trimmed.staff, hasLength(1));
+    expect(trimmed.staff.single.id, 's-1');
+
+    final trimmedSavedOps = (await SharedPreferences.getInstance())
+        .getString('hanassik.operations')!;
+    expect(
+      HanassikStore.utf8ByteLength(trimmedSavedOps),
+      lessThanOrEqualTo(oneByteShortBudget - 4),
+    );
+  });
 }

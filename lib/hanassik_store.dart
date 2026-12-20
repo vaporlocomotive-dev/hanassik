@@ -900,13 +900,12 @@ class HanassikStore extends ChangeNotifier {
       _mutate(() async {
         final index = runs.indexWhere((run) => run.id == runId);
         if (index == -1) throw const OperationsException('업무를 찾을 수 없습니다.');
-        final normalized = _sanitizeBoundedText(
+        final normalized = trySanitizeText(
           text,
-          maxTroubleshootingTextLength + 2,
+          maxLength: maxTroubleshootingTextLength,
           allowNewlines: true,
         );
-        if (normalized.isEmpty ||
-            normalized.length > maxTroubleshootingTextLength) {
+        if (normalized == null || normalized.isEmpty) {
           throw const OperationsException('장애 기록은 1~600자로 입력하세요.');
         }
         final run = runs[index];
@@ -959,9 +958,13 @@ class HanassikStore extends ChangeNotifier {
         final wasDone = runs[runIndex].isDone;
         final updatedRun = runs[runIndex].copyWith(checked: checked);
         final nextRuns = List<WorkRun>.from(runs);
+        final completedAt = DateTime.now();
+        final resolvedEndedAt = completedAt.isBefore(runs[runIndex].startedAt)
+            ? runs[runIndex].startedAt
+            : completedAt;
         nextRuns[runIndex] = updatedRun.isDone
             ? updatedRun.copyWith(
-                endedAt: wasDone ? runs[runIndex].endedAt : DateTime.now(),
+                endedAt: wasDone ? runs[runIndex].endedAt : resolvedEndedAt,
                 isWaiting: false,
               )
             : updatedRun.copyWith(clearEndedAt: true);
@@ -2837,6 +2840,87 @@ class HanassikStore extends ChangeNotifier {
     return _sanitizeBoundedText(raw, maxLength, allowNewlines: false);
   }
 
+  /// Sanitizes and trims [raw], returning `null` if the sanitized result
+  /// exceeds [maxLength] UTF-16 code units (or [raw] exceeds the scan cap).
+  static String? trySanitizeText(
+    String raw, {
+    required int maxLength,
+    bool allowNewlines = false,
+  }) {
+    if (maxLength <= 0) {
+      return null;
+    }
+    final scanCap = max(maxRawTextScanLength, maxLength * 8);
+    if (raw.length > scanCap) {
+      return null;
+    }
+    final buffer = StringBuffer();
+    final pendingWhitespace = StringBuffer();
+    var written = 0;
+    var pendingWhitespaceCount = 0;
+    for (var i = 0; i < raw.length; i++) {
+      var unit = raw.codeUnitAt(i);
+      if (allowNewlines && unit == 0x0D) {
+        if (i + 1 < raw.length && raw.codeUnitAt(i + 1) == 0x0A) {
+          i++;
+        }
+        unit = 0x0A;
+      } else if (allowNewlines && (unit == 0x2028 || unit == 0x2029)) {
+        unit = 0x0A;
+      }
+      if (_isUnsafeCodeUnit(unit, allowNewlines: allowNewlines)) {
+        continue;
+      }
+      if (_isTrimWhitespace(unit)) {
+        if (written == 0) {
+          continue;
+        }
+        pendingWhitespaceCount++;
+        if (written + pendingWhitespaceCount <= maxLength) {
+          pendingWhitespace.writeCharCode(unit);
+        }
+        continue;
+      }
+      if (unit >= 0xD800 && unit <= 0xDBFF) {
+        if (i + 1 < raw.length) {
+          final next = raw.codeUnitAt(i + 1);
+          if (next >= 0xDC00 && next <= 0xDFFF) {
+            if (written + pendingWhitespaceCount + 2 > maxLength) {
+              return null;
+            }
+            if (pendingWhitespaceCount > 0) {
+              buffer.write(pendingWhitespace.toString());
+              pendingWhitespace.clear();
+              written += pendingWhitespaceCount;
+              pendingWhitespaceCount = 0;
+            }
+            buffer
+              ..writeCharCode(unit)
+              ..writeCharCode(next);
+            written += 2;
+            i++;
+          }
+        }
+        continue;
+      }
+      if (unit >= 0xDC00 && unit <= 0xDFFF) {
+        continue;
+      }
+      if (written + pendingWhitespaceCount + 1 > maxLength) {
+        return null;
+      }
+      if (pendingWhitespaceCount > 0) {
+        buffer.write(pendingWhitespace.toString());
+        pendingWhitespace.clear();
+        written += pendingWhitespaceCount;
+        pendingWhitespaceCount = 0;
+      }
+      buffer.writeCharCode(unit);
+      written++;
+    }
+    return buffer.toString();
+  }
+
   static String? detectNonImageMimeType(String fileName, Uint8List bytes) {
     final sanitized = sanitizeAttachmentName(fileName);
     if (sanitized == null) {
@@ -3058,12 +3142,11 @@ class HanassikStore extends ChangeNotifier {
 
     if (raw is String) {
       if (raw.length <= maxIdLength * 2) {
-        final sanitized = _sanitizeBoundedText(
+        final sanitized = trySanitizeText(
           raw,
-          maxIdLength + 2,
-          allowNewlines: false,
+          maxLength: maxIdLength,
         );
-        if (sanitized.length <= maxIdLength) {
+        if (sanitized != null) {
           id = sanitized;
         }
       }
@@ -3130,7 +3213,6 @@ class HanassikStore extends ChangeNotifier {
     final scanLimit = raw.length < scanCap ? raw.length : scanCap;
     final buffer = StringBuffer();
     var written = 0;
-    var started = false;
     for (var i = 0; i < scanLimit && written < maxLength; i++) {
       var unit = raw.codeUnitAt(i);
       if (allowNewlines && unit == 0x0D) {
@@ -3144,11 +3226,8 @@ class HanassikStore extends ChangeNotifier {
       if (_isUnsafeCodeUnit(unit, allowNewlines: allowNewlines)) {
         continue;
       }
-      if (!started) {
-        if (_isTrimWhitespace(unit)) {
-          continue;
-        }
-        started = true;
+      if (written == 0 && _isTrimWhitespace(unit)) {
+        continue;
       }
       if (unit >= 0xD800 && unit <= 0xDBFF) {
         if (i + 1 < scanLimit) {
