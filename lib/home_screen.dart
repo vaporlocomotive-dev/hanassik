@@ -382,7 +382,12 @@ class _HanassikHomeState extends State<HanassikHome> {
       if (!context.mounted || export == null) return;
 
       if (export) {
-        final bytes = widget.store.exportBackup();
+        final Uint8List bytes;
+        try {
+          bytes = widget.store.exportBackup();
+        } on FormatException catch (error) {
+          throw _BackupUserException(error.message);
+        }
         final savedUri = await FilePicker.saveFile(
           fileName:
               'hanassik-${DateTime.now().toIso8601String().split('T').first}.json',
@@ -399,7 +404,7 @@ class _HanassikHomeState extends State<HanassikHome> {
       if (file == null) return;
       final extracted = _extractPickedFilePath(file);
       if (extracted.isInvalid) {
-        throw const FormatException('지원되는 하나씩 백업 파일을 선택하세요.');
+        throw const _BackupUserException('지원되는 하나씩 백업 파일을 선택하세요.');
       }
       final filePath = extracted.path;
       final enforceAndroidPickerBoundary =
@@ -409,33 +414,38 @@ class _HanassikHomeState extends State<HanassikHome> {
         pickerCacheDir = await PickerCacheBridge.getPickerCacheDir();
         if (pickerCacheDir != null) {
           if (!isFilePathWithinDirectory(pickerCacheDir, filePath)) {
-            throw const FormatException('지원되는 하나씩 백업 파일을 선택하세요.');
+            throw const _BackupUserException('지원되는 하나씩 백업 파일을 선택하세요.');
           }
         } else if (enforceAndroidPickerBoundary) {
-          throw const FormatException('지원되는 하나씩 백업 파일을 선택하세요.');
+          throw const _BackupUserException('지원되는 하나씩 백업 파일을 선택하세요.');
         }
       }
       final knownLength = file.lengthSync() ?? await file.length();
       if (knownLength != null &&
           (knownLength <= 0 || knownLength > HanassikStore.maxBackupBytes)) {
-        throw const FormatException('백업 파일 용량 한도를 초과했습니다.');
+        throw const _BackupUserException('백업 파일 용량 한도를 초과했습니다.');
       }
       final bytes = await readBoundedStream(
         file.readAsByteStream(),
         maxBytes: HanassikStore.maxBackupBytes,
       );
       if (bytes == null || bytes.isEmpty) {
-        throw const FormatException('백업 파일을 읽을 수 없거나 용량 한도를 초과했습니다.');
+        throw const _BackupUserException('백업 파일을 읽을 수 없거나 용량 한도를 초과했습니다.');
       }
       if (!context.mounted) return;
-      final imported = await widget.store.importBackup(bytes);
+      final ({int templates, int runs, int staff, int assets}) imported;
+      try {
+        imported = await widget.store.importBackup(bytes);
+      } on FormatException catch (error) {
+        throw _BackupUserException(error.message);
+      }
       if (context.mounted) {
         _showNotice(
           context,
           '템플릿 ${imported.templates}개, 업무 ${imported.runs}개, 직원 ${imported.staff}명, 자산 ${imported.assets}개를 가져왔습니다.',
         );
       }
-    } on FormatException catch (error) {
+    } on _BackupUserException catch (error) {
       if (context.mounted) _showError(context, error.message);
     } on HanassikCapacityException catch (error) {
       if (context.mounted) _showError(context, error.message);
@@ -465,6 +475,12 @@ class _HanassikHomeState extends State<HanassikHome> {
       }
     }
   }
+}
+
+class _BackupUserException implements Exception {
+  const _BackupUserException(this.message);
+
+  final String message;
 }
 
 class _RecoveryNotice extends StatelessWidget {

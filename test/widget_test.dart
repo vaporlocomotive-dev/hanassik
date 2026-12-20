@@ -2650,6 +2650,73 @@ void main() {
     final decoration = toastBox.decoration as BoxDecoration;
     expect(decoration.color?.toARGB32(), 0xF22B3530);
   });
+
+  testWidgets('redacts unexpected FormatException from backup file picker IO',
+      (tester) async {
+    final store = await HanassikStore.load();
+    final previous = FilePickerPlatform.instance;
+    addTearDown(() => FilePickerPlatform.instance = previous);
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      await tester.pumpWidget(wrapHome(store));
+      await tester.pumpAndSettle();
+
+      // 1. Export: FormatException from FilePicker.saveFile is redacted.
+      FilePickerPlatform.instance = TestFilePicker(
+        errorToThrow: const FormatException(
+          'Invalid URI /data/user/0/secret/export.json',
+        ),
+      );
+      await tester.tap(find.bySemanticsLabel('데이터 백업 및 복원'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('백업 파일 저장'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('백업 파일을 저장하지 못했습니다.'), findsOneWidget);
+      expect(find.textContaining('/data/user/0/secret'), findsNothing);
+      await tester.tap(find.text('확인'));
+      await tester.pumpAndSettle();
+
+      // 2. Import: FormatException from FilePicker.pickFile is redacted.
+      FilePickerPlatform.instance = TestFilePicker(
+        errorToThrow: const FormatException(
+          'Malformed path /private/var/backup.json',
+        ),
+      );
+      await tester.tap(find.bySemanticsLabel('데이터 백업 및 복원'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('백업 파일에서 가져오기'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('가져오기를 완료하지 못했습니다. 다시 시도하세요.'), findsOneWidget);
+      expect(find.textContaining('/private/var/backup.json'), findsNothing);
+      await tester.tap(find.text('확인'));
+      await tester.pumpAndSettle();
+
+      // 3. Import: FormatException from stream read is redacted.
+      FilePickerPlatform.instance = TestFilePicker(
+        fileToReturn: _FakePlatformFile(
+          name: 'backup.json',
+          syncLength: 16,
+          streamBuilder: () => Stream<Uint8List>.error(
+            const FormatException('Stream decode leak content://secret/doc'),
+          ),
+        ),
+      );
+      await tester.tap(find.bySemanticsLabel('데이터 백업 및 복원'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('백업 파일에서 가져오기'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('가져오기를 완료하지 못했습니다. 다시 시도하세요.'), findsOneWidget);
+      expect(find.textContaining('content://secret/doc'), findsNothing);
+      await tester.tap(find.text('확인'));
+      await tester.pumpAndSettle();
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
 }
 
 Future<void> _enterRunField(

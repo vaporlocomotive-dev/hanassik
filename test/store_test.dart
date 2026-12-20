@@ -3599,6 +3599,87 @@ void main() {
     expect(reloadedV1.recoveredFromStorage, isFalse);
     expect(reloadedV1.runs.single.id, 'v1-run');
   });
+
+  test(
+      'importBackup and load reject wide JSON token bombs while ignoring delimiters inside strings',
+      () async {
+    final target = await HanassikStore.load();
+
+    // 1. Flat wide array bomb inside operations.events exceeds maxBackupJsonTokens.
+    final wideElements = List<String>.filled(
+      HanassikStore.maxBackupJsonTokens + 1,
+      '0',
+    ).join(',');
+    final wideArrayBackup =
+        '{"format":"hanassik","version":2,"templates":[],"runs":[],'
+        '"operations":{"staff":[],"assets":[],"events":[$wideElements]}}';
+    await expectLater(
+      target.importBackup(utf8.encode(wideArrayBackup)),
+      throwsFormatException,
+    );
+
+    // 2. Flat wide object-key bomb exceeds maxBackupJsonTokens before jsonDecode.
+    final wideFields = List<String>.generate(
+      (HanassikStore.maxBackupJsonTokens ~/ 2) + 2,
+      (index) => '"k$index":0',
+    ).join(',');
+    final wideObjectBackup = '{$wideFields}';
+    await expectLater(
+      target.importBackup(utf8.encode(wideObjectBackup)),
+      throwsFormatException,
+    );
+    expect(target.runs, isEmpty);
+
+    // 3. Structural characters inside string literals are not counted as tokens.
+    final delimiterNote = _repeat(',:{}[]', 100);
+    final stringSafeBackup = {
+      'format': 'hanassik',
+      'version': 2,
+      'templates': <Object>[],
+      'runs': <Object>[],
+      'operations': {
+        'staff': [
+          for (var index = 0; index < 400; index++)
+            {
+              'id': 'staff-delim-$index',
+              'code': 'D-$index',
+              'name': '구분자 $index',
+              'team': '운영',
+              'location': 'office',
+              'status': 'active',
+              'note': delimiterNote,
+            },
+        ],
+        'assets': <Object>[],
+        'events': <Object>[],
+      },
+    };
+    expect(
+      await target.importBackup(utf8.encode(jsonEncode(stringSafeBackup))),
+      (templates: 0, runs: 0, staff: 400, assets: 0),
+    );
+
+    // 4. Storage recovery resets wide JSON bombs across templates, runs, and operations.
+    final storageWideElements = List<String>.filled(
+      HanassikStore.maxStorageJsonTokens + 1,
+      '0',
+    ).join(',');
+    final storageBombArray = '[$storageWideElements]';
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': true,
+      _templatesKey: storageBombArray,
+      _runsKey: storageBombArray,
+      _operationsKey: '{"staff":[],"assets":[],"events":$storageBombArray}',
+    });
+
+    final recovered = await HanassikStore.load();
+    expect(recovered.recoveredFromStorage, isTrue);
+    expect(recovered.templates, isEmpty);
+    expect(recovered.runs, isEmpty);
+    expect(recovered.staff, isEmpty);
+    expect(recovered.assets, isEmpty);
+    expect(recovered.assetEvents, isEmpty);
+  });
 }
 
 class _SpySharedPreferences implements SharedPreferences {
