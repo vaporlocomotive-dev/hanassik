@@ -1,3 +1,5 @@
+// Keep flutter/cupertino.dart for Flutter 3.41 compatibility while CI runs 3.50.
+// ignore: deprecated_member_use
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
@@ -33,7 +35,9 @@ class HanassikApp extends StatelessWidget {
       title: '하나씩',
       debugShowCheckedModeBanner: false,
       localizationsDelegates: [
+        // ignore: deprecated_member_use
         GlobalCupertinoLocalizations.delegate,
+        // ignore: deprecated_member_use
         GlobalMaterialLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,
       ],

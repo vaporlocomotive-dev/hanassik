@@ -185,7 +185,9 @@ structure, commands, or product constraints change.
 - `pubspec.yaml` targets `sdk: ">=3.5.0 <4.0.0"`. Avoid Dart 3.7+ only syntax
   such as repeated wildcard parameters `(_, _)` (use `(_, __)`).
 - Keep `// ignore: deprecated_member_use` on `SliverReorderableList.onReorder`
-  so both local Flutter 3.41.9 and CI Flutter 3.50.3 analyze cleanly.
+  and `package:flutter/cupertino.dart` / `GlobalCupertinoLocalizations` /
+  `GlobalMaterialLocalizations` so both local Flutter 3.41.9 and CI Flutter
+  3.50.3 analyze cleanly.
 - Toolchain pinned in `mise.toml`: Flutter `3.50.3`, Java `17`, Gradle `9.9.4`.
 
 ## Commands
