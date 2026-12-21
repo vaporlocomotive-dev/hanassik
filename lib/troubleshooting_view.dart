@@ -84,9 +84,25 @@ class _TroubleshootingSectionState extends State<TroubleshootingSection> {
               groupValue: _stage,
               children: {
                 for (final stage in TroubleshootingStage.values)
-                  stage: SizedBox(
-                    height: 48,
-                    child: Center(child: Text(stage.label)),
+                  stage: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 48),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 6,
+                      ),
+                      child: Center(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            stage.label,
+                            maxLines: 1,
+                            softWrap: false,
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
               },
               onValueChanged: (stage) {
@@ -144,11 +160,7 @@ class _TroubleshootingSectionState extends State<TroubleshootingSection> {
                       ? Semantics(
                           label: '기록 저장 중',
                           child: CupertinoActivityIndicator(
-                            color: CupertinoDynamicColor.resolve(
-                              CupertinoTheme.of(context)
-                                  .primaryContrastingColor,
-                              context,
-                            ),
+                            color: CupertinoColors.label.resolveFrom(context),
                           ),
                         )
                       : const Text('기록 저장'),

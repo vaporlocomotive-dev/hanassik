@@ -98,30 +98,19 @@ String _resolveCanonicalPath(String rawPath, _LinkBudget budget) {
   }
 
   var current = parsed.rootPrefix;
-  var missingDepth = 0;
 
   for (final segment in parsed.remainder.split('/')) {
     if (segment.isEmpty || segment == '.') {
       continue;
     }
     if (segment == '..') {
-      if (missingDepth > 0) {
-        missingDepth--;
-      }
       current = _parentPath(current) ?? current;
       continue;
     }
 
     final candidate = _joinPath(current, segment);
-    if (missingDepth > 0) {
-      missingDepth++;
-      current = candidate;
-      continue;
-    }
-
     final type = _fsOps.entityTypeSync(candidate, followLinks: false);
     if (type == FileSystemEntityType.notFound) {
-      missingDepth = 1;
       current = candidate;
       continue;
     }
@@ -188,7 +177,7 @@ String _resolveNonLinkEntity(String candidate, FileSystemEntityType type) {
       _fsOps.resolveSymbolicLinksSync(candidate, type),
     );
   } on FileSystemException {
-    return candidate;
+    return '';
   }
 }
 

@@ -500,26 +500,99 @@ void main() {
   });
 
   testWidgets(
-      'uses dark primaryContrastingColor for activity indicator while saving in dark mode',
+      'uses label color for activity indicator while saving in light and dark mode',
       (tester) async {
+    for (final brightness in const [Brightness.light, Brightness.dark]) {
+      SharedPreferences.setMockInitialValues({});
+      final inner = await SharedPreferences.getInstance();
+      final completer = Completer<void>();
+      final delayedPrefs =
+          _DelayedSetStringPreferences(inner, completer.future);
+      final store = HanassikStore(delayedPrefs);
+      addTearDown(store.dispose);
+
+      await tester.pumpWidget(CupertinoApp(
+        key: ValueKey(brightness),
+        theme: CupertinoThemeData(
+          brightness: brightness,
+          primaryColor: const CupertinoDynamicColor.withBrightness(
+            color: Color(0xFF2F6B4F),
+            darkColor: Color(0xFF78CDA2),
+          ),
+          primaryContrastingColor: const CupertinoDynamicColor.withBrightness(
+            color: CupertinoColors.white,
+            darkColor: Color(0xFF0D100E),
+          ),
+        ),
+        home: CupertinoPageScaffold(
+          child: SafeArea(
+            child: OperationsView(
+              store: store,
+              onStartWork: (_, {staffId, assetId}) {},
+              onShowWork: ({staffId, assetId}) {},
+            ),
+          ),
+        ),
+      ));
+
+      await _tap(tester, find.text('직원 등록'));
+      await _enterText(tester, _field('code'), 'IT-778');
+      await _enterText(
+        tester,
+        _field('name'),
+        brightness == Brightness.dark ? '다크저장' : '라이트저장',
+      );
+
+      final saveButton = find.widgetWithText(CupertinoButton, '저장');
+      await tester.ensureVisible(saveButton);
+      await tester.tap(saveButton);
+      await tester.pump();
+
+      final indicator = tester.widget<CupertinoActivityIndicator>(
+        find.byType(CupertinoActivityIndicator),
+      );
+      expect(
+        indicator.color?.toARGB32(),
+        brightness == Brightness.dark ? 0xFFFFFFFF : 0xFF000000,
+      );
+
+      completer.complete();
+      await tester.pumpAndSettle();
+    }
+  });
+
+  testWidgets(
+      'renders OperationsView at 360x640 with 2x text scale without overflow',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
     SharedPreferences.setMockInitialValues({});
-    final inner = await SharedPreferences.getInstance();
-    final completer = Completer<void>();
-    final delayedPrefs = _DelayedSetStringPreferences(inner, completer.future);
-    final store = HanassikStore(delayedPrefs);
+    final store = await HanassikStore.load();
     addTearDown(store.dispose);
 
+    final staff = await store.saveStaff(
+      code: 'IT-900',
+      name: '김확대',
+      team: '인프라운영팀',
+      location: WorkLocation.hybrid,
+      status: StaffStatus.active,
+    );
+    final asset = await store.saveAsset(
+      tag: 'NB-900',
+      name: '고배율 테스트 노트북',
+      serial: 'SN-900-LONG',
+    );
+    await store.assignAsset(asset.id, staff.id);
+
     await tester.pumpWidget(CupertinoApp(
-      theme: const CupertinoThemeData(
-        brightness: Brightness.dark,
-        primaryColor: CupertinoDynamicColor.withBrightness(
-          color: Color(0xFF2F6B4F),
-          darkColor: Color(0xFF78CDA2),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(
+          textScaler: const TextScaler.linear(2.0),
         ),
-        primaryContrastingColor: CupertinoDynamicColor.withBrightness(
-          color: CupertinoColors.white,
-          darkColor: Color(0xFF0D100E),
-        ),
+        child: child!,
       ),
       home: CupertinoPageScaffold(
         child: SafeArea(
@@ -531,23 +604,39 @@ void main() {
         ),
       ),
     ));
-
-    await _tap(tester, find.text('직원 등록'));
-    await _enterText(tester, _field('code'), 'IT-778');
-    await _enterText(tester, _field('name'), '다크저장');
-
-    final saveButton = find.widgetWithText(CupertinoButton, '저장');
-    await tester.ensureVisible(saveButton);
-    await tester.tap(saveButton);
-    await tester.pump();
-
-    final indicator = tester.widget<CupertinoActivityIndicator>(
-      find.byType(CupertinoActivityIndicator),
-    );
-    expect(indicator.color?.toARGB32(), 0xFF0D100E);
-
-    completer.complete();
     await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    final segmented = find.byWidgetPredicate(
+      (widget) => widget is CupertinoSlidingSegmentedControl,
+    );
+    expect(segmented, findsOneWidget);
+    for (final label in const ['직원', 'IT 자산']) {
+      final textFinder = find.descendant(
+        of: segmented,
+        matching: find.text(label),
+      );
+      expect(textFinder, findsWidgets);
+      final textWidget = tester.widget<Text>(textFinder.first);
+      expect(textWidget.maxLines, 1);
+      expect(textWidget.softWrap, isFalse);
+      final fittedBoxFinder = find.ancestor(
+        of: textFinder.first,
+        matching: find.byType(FittedBox),
+      );
+      expect(fittedBoxFinder, findsWidgets);
+      expect(
+        tester.widget<FittedBox>(fittedBoxFinder.first).fit,
+        BoxFit.scaleDown,
+      );
+    }
+    expect(find.text('김확대'), findsOneWidget);
+
+    await tester.tap(find.text('IT 자산'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('고배율 테스트 노트북'), findsOneWidget);
   });
 }
 

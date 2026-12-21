@@ -13,13 +13,19 @@ import java.util.concurrent.RejectedExecutionException
 class MainActivity : FlutterActivity() {
     private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var pickerCacheChannel: MethodChannel? = null
+    @Volatile
+    private var engineAttached = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(
+        engineAttached = true
+        val channel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             PICKER_CACHE_CHANNEL,
-        ).setMethodCallHandler { call, result ->
+        )
+        pickerCacheChannel = channel
+        channel.setMethodCallHandler { call, result ->
             val appContext = applicationContext
             when (call.method) {
                 "getAppCacheDir" -> {
@@ -42,7 +48,16 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        engineAttached = false
+        pickerCacheChannel?.setMethodCallHandler(null)
+        pickerCacheChannel = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun onDestroy() {
+        engineAttached = false
+        mainHandler.removeCallbacksAndMessages(null)
         ioExecutor.shutdown()
         super.onDestroy()
     }
@@ -59,10 +74,18 @@ class MainActivity : FlutterActivity() {
                 } catch (_: Exception) {
                     fallback
                 }
-                mainHandler.post { result.success(value) }
+                mainHandler.post {
+                    if (engineAttached) {
+                        result.success(value)
+                    }
+                }
             }
         } catch (_: RejectedExecutionException) {
-            mainHandler.post { result.success(fallback) }
+            mainHandler.post {
+                if (engineAttached) {
+                    result.success(fallback)
+                }
+            }
         }
     }
 
