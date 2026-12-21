@@ -420,61 +420,148 @@ void main() {
   });
 
   testWidgets(
-      'uses dark primaryContrastingColor for saving activity indicator in dark mode',
+      'uses label color for saving activity indicator in light and dark mode',
       (tester) async {
-    final pendingSave = Completer<void>();
+    for (final brightness in const [Brightness.light, Brightness.dark]) {
+      final pendingSave = Completer<void>();
+      final run = WorkRun(
+        id: 'run-${brightness.name}',
+        title: brightness == Brightness.dark ? '다크 모드 확인' : '라이트 모드 확인',
+        templateTitle: '장애 대응',
+        steps: const ['확인'],
+        checked: const [false],
+        startedAt: DateTime(2026, 11, 25, 9),
+      );
+
+      await tester.pumpWidget(
+        CupertinoApp(
+          key: ValueKey(brightness),
+          theme: CupertinoThemeData(
+            brightness: brightness,
+            primaryColor: const CupertinoDynamicColor.withBrightness(
+              color: Color(0xFF2F6B4F),
+              darkColor: Color(0xFF78CDA2),
+            ),
+            primaryContrastingColor: const CupertinoDynamicColor.withBrightness(
+              color: CupertinoColors.white,
+              darkColor: Color(0xFF0D100E),
+            ),
+          ),
+          home: CupertinoPageScaffold(
+            child: ListView(
+              children: [
+                TroubleshootingSection(
+                  run: run,
+                  onAdd: (_, __) => pendingSave.future,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('troubleshooting_add')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('troubleshooting_text')),
+        brightness == Brightness.dark ? '다크 모드 저장 확인' : '라이트 모드 저장 확인',
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('troubleshooting_save')));
+      await tester.pump();
+
+      final indicator = tester.widget<CupertinoActivityIndicator>(
+        find.byType(CupertinoActivityIndicator),
+      );
+      expect(
+        indicator.color?.toARGB32(),
+        brightness == Brightness.dark ? 0xFFFFFFFF : 0xFF000000,
+      );
+
+      pendingSave.complete();
+      await tester.pumpAndSettle();
+    }
+  });
+
+  testWidgets(
+      'renders TroubleshootingSection editor at 360x640 with 2x text scale without overflow',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
     final run = WorkRun(
-      id: 'run-dark',
-      title: '다크 모드 확인',
+      id: 'run-scale',
+      title: '고배율 점검',
       templateTitle: '장애 대응',
       steps: const ['확인'],
       checked: const [false],
       startedAt: DateTime(2026, 11, 25, 9),
+      troubleshooting: [
+        TroubleshootingEntry(
+          id: 'entry-1',
+          stage: TroubleshootingStage.symptom,
+          text: '네트워크 연결이 간헐적으로 끊김',
+          at: DateTime(2026, 11, 25, 9, 15),
+        ),
+      ],
     );
 
     await tester.pumpWidget(
       CupertinoApp(
-        theme: const CupertinoThemeData(
-          brightness: Brightness.dark,
-          primaryColor: CupertinoDynamicColor.withBrightness(
-            color: Color(0xFF2F6B4F),
-            darkColor: Color(0xFF78CDA2),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: const TextScaler.linear(2.0),
           ),
-          primaryContrastingColor: CupertinoDynamicColor.withBrightness(
-            color: CupertinoColors.white,
-            darkColor: Color(0xFF0D100E),
-          ),
+          child: child!,
         ),
         home: CupertinoPageScaffold(
-          child: ListView(
-            children: [
-              TroubleshootingSection(
-                run: run,
-                onAdd: (_, __) => pendingSave.future,
-              ),
-            ],
+          child: SafeArea(
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                TroubleshootingSection(
+                  run: run,
+                  onAdd: (_, __) async {},
+                ),
+              ],
+            ),
           ),
         ),
       ),
     );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('네트워크 연결이 간헐적으로 끊김'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('troubleshooting_add')));
     await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const ValueKey('troubleshooting_text')),
-      '다크 모드 저장 확인',
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('troubleshooting_save')));
-    await tester.pump();
 
-    final indicator = tester.widget<CupertinoActivityIndicator>(
-      find.byType(CupertinoActivityIndicator),
-    );
-    expect(indicator.color?.toARGB32(), 0xFF0D100E);
-
-    pendingSave.complete();
-    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final segmented =
+        find.byType(CupertinoSlidingSegmentedControl<TroubleshootingStage>);
+    expect(segmented, findsOneWidget);
+    for (final stage in TroubleshootingStage.values) {
+      final textFinder = find.descendant(
+        of: segmented,
+        matching: find.text(stage.label),
+      );
+      expect(textFinder, findsWidgets);
+      final textWidget = tester.widget<Text>(textFinder.first);
+      expect(textWidget.maxLines, 1);
+      expect(textWidget.softWrap, isFalse);
+      final fittedBoxFinder = find.ancestor(
+        of: textFinder.first,
+        matching: find.byType(FittedBox),
+      );
+      expect(fittedBoxFinder, findsWidgets);
+      expect(
+        tester.widget<FittedBox>(fittedBoxFinder.first).fit,
+        BoxFit.scaleDown,
+      );
+    }
+    expect(find.byKey(const ValueKey('troubleshooting_text')), findsOneWidget);
   });
 }
 

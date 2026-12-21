@@ -133,6 +133,7 @@ class TestFilePicker extends FilePickerPlatform {
     this.clearTemporaryFilesError,
     this.onPick,
     this.onPickSingle,
+    this.onSave,
   });
 
   List<PlatformFile> filesToReturn;
@@ -142,6 +143,7 @@ class TestFilePicker extends FilePickerPlatform {
   Object? clearTemporaryFilesError;
   final Future<List<PlatformFile>> Function()? onPick;
   final Future<PlatformFile?> Function()? onPickSingle;
+  final Future<Uri?> Function()? onSave;
   int clearTemporaryFilesCount = 0;
   int pickFilesCallCount = 0;
   int pickFileCallCount = 0;
@@ -220,6 +222,9 @@ class TestFilePicker extends FilePickerPlatform {
     lastSavedFileName = fileName;
     lastSavedMimeType = mimeType;
     lastSavedBytes = Uint8List.fromList(bytes);
+    if (onSave != null) {
+      return onSave!();
+    }
     final error = errorToThrow;
     if (error != null) {
       throw error;
@@ -1746,6 +1751,21 @@ void main() {
     );
     expect(removeButton.onPressed, isNull);
 
+    final removeIconFinder = find.descendant(
+      of: find.byKey(const ValueKey('remove_template_step_0')),
+      matching: find.byIcon(CupertinoIcons.minus_circle),
+    );
+    final removeIcon = tester.widget<Icon>(removeIconFinder);
+    final removeContext = tester.element(removeIconFinder);
+    expect(
+      removeIcon.color?.toARGB32(),
+      CupertinoColors.inactiveGray.resolveFrom(removeContext).toARGB32(),
+    );
+    expect(
+      removeIcon.color?.toARGB32(),
+      isNot(CupertinoColors.systemRed.resolveFrom(removeContext).toARGB32()),
+    );
+
     final dragListeners = tester
         .widgetList<ReorderableDragStartListener>(
           find.byType(ReorderableDragStartListener),
@@ -3040,6 +3060,286 @@ void main() {
       store.templates.any((template) => template.title == '지연 저장 템플릿'),
       isTrue,
     );
+  });
+
+  testWidgets(
+      'uses label color for saving activity indicators in StartRunSheet and AddTemplateSheet in light and dark mode',
+      (tester) async {
+    tester.view.physicalSize = const Size(1000, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    for (final brightness in const [Brightness.light, Brightness.dark]) {
+      final expectedColor =
+          brightness == Brightness.dark ? 0xFFFFFFFF : 0xFF000000;
+      final prefs = _ControlledSharedPreferences();
+      final store = HanassikStore(prefs);
+      addTearDown(store.dispose);
+      await store.addTemplate('스피너 테스트 템플릿', ['단계 1']);
+
+      await tester.pumpWidget(
+        CupertinoApp(
+          key: ValueKey('spinner_${brightness.name}'),
+          theme: CupertinoThemeData(brightness: brightness),
+          home: AnimatedBuilder(
+            animation: store,
+            builder: (context, _) => HanassikHome(store: store),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // AddTemplateSheet saving spinner
+      await tester.tap(find.byKey(const Key('create_template_button')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('template_title_field')),
+        '스피너 템플릿',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('template_step_field_0')),
+        '단계 1',
+      );
+      await tester.pumpAndSettle();
+
+      final templateWrite = Completer<bool>();
+      prefs.writeCompleter = templateWrite;
+      await _tapVisibleNoSettle(
+        tester,
+        find.byKey(const Key('save_template_button')),
+      );
+
+      final templateIndicator = tester.widget<CupertinoActivityIndicator>(
+        find.byType(CupertinoActivityIndicator),
+      );
+      expect(templateIndicator.color?.toARGB32(), expectedColor);
+
+      templateWrite.complete(true);
+      await tester.pumpAndSettle();
+      prefs.writeCompleter = null;
+
+      // StartRunSheet (_RunDetailsSheet) saving spinner
+      await tester.tap(find.text('템플릿'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('이 템플릿으로 시작').first);
+      await tester.pumpAndSettle();
+
+      final runWrite = Completer<bool>();
+      prefs.writeCompleter = runWrite;
+      await _tapVisibleNoSettle(
+        tester,
+        find.byKey(const Key('save_run_details_button')),
+      );
+
+      final runIndicator = tester.widget<CupertinoActivityIndicator>(
+        find.byType(CupertinoActivityIndicator),
+      );
+      expect(runIndicator.color?.toARGB32(), expectedColor);
+
+      runWrite.complete(true);
+      await tester.pumpAndSettle();
+    }
+  });
+
+  testWidgets('guards duplicate taps when saving an attachment on Android',
+      (tester) async {
+    tester.view.physicalSize = const Size(1000, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final pdfBytes = Uint8List.fromList(utf8.encode('%PDF-1.4\n'));
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+    await store.startRun(
+      WorkTemplate(id: 't-save-guard', title: '중복 저장 테스트', steps: ['확인']),
+    );
+    await store.addAttachments(store.runs.single.id, [
+      WorkAttachment(
+        id: 'att-save-guard',
+        name: 'report.pdf',
+        dataBase64: base64Encode(pdfBytes),
+        mimeType: 'application/pdf',
+      ),
+    ]);
+
+    final saveCompleter = Completer<Uri?>();
+    final previous = FilePickerPlatform.instance;
+    final picker = TestFilePicker(onSave: () => saveCompleter.future);
+    FilePickerPlatform.instance = picker;
+    addTearDown(() => FilePickerPlatform.instance = previous);
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      await tester.pumpWidget(wrapHome(store));
+      await tester.pumpAndSettle();
+
+      final saveButton = find.bySemanticsLabel('첨부파일 report.pdf 저장');
+      await tester.tap(saveButton);
+      await tester.pump();
+      await tester.tap(saveButton);
+      await tester.pump();
+
+      expect(picker.saveFileCallCount, 1);
+      expect(find.text('첨부파일을 저장하지 못했습니다.'), findsNothing);
+
+      saveCompleter.complete(Uri.parse('content://downloads/report.pdf'));
+      await tester.pumpAndSettle();
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+
+    expect(picker.saveFileCallCount, 1);
+    expect(find.text('첨부파일을 저장하지 못했습니다.'), findsNothing);
+    expect(find.text('첨부파일을 저장했습니다.'), findsOneWidget);
+  });
+
+  testWidgets('RunsView uses lazy ListView.builder', (tester) async {
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+    await store.startRun(store.templates.first, title: '지연 로딩 업무');
+
+    await tester.pumpWidget(wrapHome(store));
+    await tester.pumpAndSettle();
+
+    final listView = tester.widget<ListView>(
+      find.byKey(const PageStorageKey('runs_view')),
+    );
+    expect(listView.childrenDelegate, isA<SliverChildBuilderDelegate>());
+    expect(find.text('지연 로딩 업무'), findsOneWidget);
+  });
+
+  testWidgets(
+      'renders home views and sheets at 360x640 with 2x text scale without overflow',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    void expectScaleDownSegmentLabel(Finder scope, String label) {
+      final textFinder = find.descendant(
+        of: scope,
+        matching: find.text(label),
+      );
+      expect(textFinder, findsWidgets);
+      final textWidget = tester.widget<Text>(textFinder.first);
+      expect(textWidget.maxLines, 1);
+      expect(textWidget.softWrap, isFalse);
+      final fittedBoxFinder = find.ancestor(
+        of: textFinder.first,
+        matching: find.byType(FittedBox),
+      );
+      expect(fittedBoxFinder, findsWidgets);
+      expect(
+        tester.widget<FittedBox>(fittedBoxFinder.first).fit,
+        BoxFit.scaleDown,
+      );
+    }
+
+    final store = HanassikStore(_ControlledSharedPreferences());
+    addTearDown(store.dispose);
+    await store.addTemplate('긴 이름의 고배율 템플릿', ['첫 번째 점검 항목', '두 번째 점검 항목']);
+    final template = store.templates.single;
+    await store.startRun(
+      template,
+      title: '고배율 진행 중 업무',
+      ticketId: 'HD-2026',
+      requester: '홍길동',
+      asset: 'NB-2026',
+      priority: RunPriority.high,
+      note: '2배 글자 크기 레이아웃 확인 메모',
+    );
+    await store.startRun(
+      template,
+      title: '고배율 완료된 업무',
+      ticketId: 'HD-2025',
+    );
+    final completedRunId = store.runs.first.id;
+    await store.toggleStep(completedRunId, 0, true);
+    await store.toggleStep(completedRunId, 1, true);
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      await tester.pumpWidget(
+        CupertinoApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              textScaler: const TextScaler.linear(2.0),
+            ),
+            child: child!,
+          ),
+          home: AnimatedBuilder(
+            animation: store,
+            builder: (context, _) => HanassikHome(store: store),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      final topTabs = find.byType(CupertinoSlidingSegmentedControl<int>);
+      expect(topTabs, findsOneWidget);
+      for (final label in const ['진행 업무', '템플릿', '직원·자산']) {
+        expectScaleDownSegmentLabel(topTabs, label);
+      }
+      for (final entry in const {
+        'run_filter_all': '전체',
+        'run_filter_active': '진행 중',
+        'run_filter_waiting': '대기',
+        'run_filter_completed': '완료',
+      }.entries) {
+        expectScaleDownSegmentLabel(
+          find.byKey(ValueKey<String>(entry.key)),
+          entry.value,
+        );
+      }
+
+      final runsScrollable = find.descendant(
+        of: find.byKey(const PageStorageKey('runs_view')),
+        matching: find.byType(Scrollable),
+      );
+      await tester.scrollUntilVisible(
+        find.text('고배율 완료된 업무'),
+        250,
+        scrollable: runsScrollable,
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // TemplatesView
+      await tester.tap(find.text('템플릿'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('긴 이름의 고배율 템플릿'), findsOneWidget);
+
+      // StartRunSheet (_RunDetailsSheet)
+      await tester.ensureVisible(find.text('이 템플릿으로 시작'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('이 템플릿으로 시작'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byType(StartRunSheet), findsOneWidget);
+      final priorityControl = find.byKey(const Key('run_priority_control'));
+      for (final priority in RunPriority.values) {
+        expectScaleDownSegmentLabel(priorityControl, priority.label);
+      }
+      Navigator.of(tester.element(find.byType(StartRunSheet))).pop();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // AddTemplateSheet
+      await tester.tap(find.byKey(const Key('create_template_button')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byType(AddTemplateSheet), findsOneWidget);
+      Navigator.of(tester.element(find.byType(AddTemplateSheet))).pop();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 }
 

@@ -222,15 +222,67 @@ class _HanassikHomeState extends State<HanassikHome> {
                               _resolved(CupertinoColors.systemGrey5, context),
                           thumbColor: _surfaceColor(context),
                           padding: const EdgeInsets.all(3),
-                          children: const {
-                            0: SizedBox(
-                                height: 48,
-                                child: Center(child: Text('진행 업무'))),
-                            1: SizedBox(
-                                height: 48, child: Center(child: Text('템플릿'))),
-                            2: SizedBox(
-                                height: 48,
-                                child: Center(child: Text('직원·자산'))),
+                          children: {
+                            0: ConstrainedBox(
+                              constraints: const BoxConstraints(minHeight: 48),
+                              child: const Padding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 6,
+                                ),
+                                child: Center(
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      '진행 업무',
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            1: ConstrainedBox(
+                              constraints: const BoxConstraints(minHeight: 48),
+                              child: const Padding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 6,
+                                ),
+                                child: Center(
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      '템플릿',
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            2: ConstrainedBox(
+                              constraints: const BoxConstraints(minHeight: 48),
+                              child: const Padding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 6,
+                                ),
+                                child: Center(
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      '직원·자산',
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
                           },
                           onValueChanged: (index) {
                             if (index != null) _selectTab(index);
@@ -602,6 +654,16 @@ class _RunsViewState extends State<RunsView>
           status: _orderedRuns(matchingRuns.where(status.includes), status),
     }..removeWhere((_, runs) => runs.isEmpty);
 
+    final showSummary = !isScoped && query.isEmpty && _filter == _RunFilter.all;
+    final listItems = <Object>[
+      if (showSummary) const _RunsSummaryItem(),
+      if (sections.isEmpty) const _RunsEmptyItem(),
+      for (final section in sections.entries) ...[
+        _RunSectionHeaderItem(section.key, section.value.length),
+        ...section.value,
+      ],
+    ];
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -674,8 +736,22 @@ class _RunsViewState extends State<RunsView>
                   key: ValueKey<String>('run_filter_${filter.name}'),
                   constraints:
                       const BoxConstraints(minWidth: 48, minHeight: 48),
-                  child: Center(
-                    child: Text(filter.label, textAlign: TextAlign.center),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 6,
+                    ),
+                    child: Center(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          filter.label,
+                          maxLines: 1,
+                          softWrap: false,
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
             },
@@ -687,26 +763,30 @@ class _RunsViewState extends State<RunsView>
           ),
         ),
         Expanded(
-          child: ListView(
+          child: ListView.builder(
             controller: _resultsScroll,
             key: const PageStorageKey('runs_view'),
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            children: [
-              if (!isScoped && query.isEmpty && _filter == _RunFilter.all) ...[
-                RunsSummary(
-                  activeCount: activeCount,
-                  completedCount: completedCount,
-                  waitingCount:
-                      scopedRuns.length - activeCount - completedCount,
-                  progress: totalStepCount == 0
-                      ? 0
-                      : completedStepCount / totalStepCount,
-                ),
-                const SizedBox(height: 12),
-              ],
-              if (sections.isEmpty)
-                Padding(
+            itemCount: listItems.length,
+            itemBuilder: (context, index) {
+              final item = listItems[index];
+              if (item is _RunsSummaryItem) {
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: RunsSummary(
+                    activeCount: activeCount,
+                    completedCount: completedCount,
+                    waitingCount:
+                        scopedRuns.length - activeCount - completedCount,
+                    progress: totalStepCount == 0
+                        ? 0
+                        : completedStepCount / totalStepCount,
+                  ),
+                );
+              }
+              if (item is _RunsEmptyItem) {
+                return Padding(
                   padding: const EdgeInsets.symmetric(vertical: 24),
                   child: Text(
                     query.isNotEmpty
@@ -715,61 +795,63 @@ class _RunsViewState extends State<RunsView>
                     textAlign: TextAlign.center,
                     style: _bodyStyle(context),
                   ),
-                ),
-              for (final section in sections.entries) ...[
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '${section.key.heading} ${section.value.length}개',
-                        style: _sectionTitleStyle(context),
+                );
+              }
+              if (item is _RunSectionHeaderItem) {
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${item.status.heading} ${item.count}개',
+                          style: _sectionTitleStyle(context),
+                        ),
                       ),
-                    ),
-                    if (!isScoped &&
-                        section.key == _RunFilter.completed &&
-                        query.isEmpty)
-                      CupertinoButton(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        minimumSize: const Size.square(48),
-                        onPressed: () =>
-                            _deleteCompletedRuns(context, completedCount),
-                        child: const Text('완료 기록 정리'),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                for (final run in section.value)
-                  Padding(
-                    key: ValueKey(run.id),
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: Dismissible(
-                      key: ValueKey('dismiss_run_${run.id}'),
-                      direction: DismissDirection.endToStart,
-                      background: const _DeleteBackground(),
-                      confirmDismiss: (_) async {
-                        await _deleteRun(context, run);
-                        // The list removes the row only after the store saves.
-                        return false;
-                      },
-                      child: RunCard(
-                        run: run,
-                        onToggle: (index, value) =>
-                            _toggleRunStep(context, run, index, value),
-                        onEditDetails: () => _editRunDetails(context, run),
-                        onDelete: () => _deleteRun(context, run),
-                        onToggleWaiting: run.isDone
-                            ? null
-                            : () => _toggleWaiting(context, run),
-                        onAddAttachments: () => _addAttachments(context, run),
-                        onRemoveAttachment: (attachment) =>
-                            _removeAttachment(context, run, attachment),
-                        onAddTroubleshooting: (stage, text) =>
-                            store.addTroubleshootingEntry(run.id, stage, text),
-                      ),
-                    ),
+                      if (!isScoped &&
+                          item.status == _RunFilter.completed &&
+                          query.isEmpty)
+                        CupertinoButton(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size.square(48),
+                          onPressed: () =>
+                              _deleteCompletedRuns(context, completedCount),
+                          child: const Text('완료 기록 정리'),
+                        ),
+                    ],
                   ),
-              ],
-            ],
+                );
+              }
+              final run = item as WorkRun;
+              return Padding(
+                key: ValueKey(run.id),
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Dismissible(
+                  key: ValueKey('dismiss_run_${run.id}'),
+                  direction: DismissDirection.endToStart,
+                  background: const _DeleteBackground(),
+                  confirmDismiss: (_) async {
+                    await _deleteRun(context, run);
+                    // The list removes the row only after the store saves.
+                    return false;
+                  },
+                  child: RunCard(
+                    run: run,
+                    onToggle: (stepIndex, value) =>
+                        _toggleRunStep(context, run, stepIndex, value),
+                    onEditDetails: () => _editRunDetails(context, run),
+                    onDelete: () => _deleteRun(context, run),
+                    onToggleWaiting:
+                        run.isDone ? null : () => _toggleWaiting(context, run),
+                    onAddAttachments: () => _addAttachments(context, run),
+                    onRemoveAttachment: (attachment) =>
+                        _removeAttachment(context, run, attachment),
+                    onAddTroubleshooting: (stage, text) =>
+                        store.addTroubleshootingEntry(run.id, stage, text),
+                  ),
+                ),
+              );
+            },
           ),
         ),
       ],
@@ -1192,6 +1274,21 @@ class _RunsViewState extends State<RunsView>
   }
 }
 
+class _RunsSummaryItem {
+  const _RunsSummaryItem();
+}
+
+class _RunsEmptyItem {
+  const _RunsEmptyItem();
+}
+
+class _RunSectionHeaderItem {
+  const _RunSectionHeaderItem(this.status, this.count);
+
+  final _RunFilter status;
+  final int count;
+}
+
 enum _RunFilter {
   all('전체', '전체 업무'),
   active('진행 중', '진행 중'),
@@ -1417,20 +1514,24 @@ class RunCard extends StatelessWidget {
               semanticLabel: '${run.title} 진행률',
             ),
             const SizedBox(height: 8),
-            Row(
-              children: [
-                Text(
-                  '${run.completedCount}/${run.steps.length} 완료',
-                  style: _captionStyle(context),
-                ),
-                if (!run.isDone) ...[
-                  const Spacer(),
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 4,
+                alignment: WrapAlignment.spaceBetween,
+                children: [
                   Text(
-                    '남은 항목 ${run.remainingCount}개',
+                    '${run.completedCount}/${run.steps.length} 완료',
                     style: _captionStyle(context),
                   ),
+                  if (!run.isDone)
+                    Text(
+                      '남은 항목 ${run.remainingCount}개',
+                      style: _captionStyle(context),
+                    ),
                 ],
-              ],
+              ),
             ),
             if (run.note.isNotEmpty) ...[
               const SizedBox(height: 12),
@@ -1693,6 +1794,7 @@ class _AttachmentTileState extends State<AttachmentTile> {
   ui.Image? _preview;
   int _generation = 0;
   Future<void> Function()? _queuedDecode;
+  bool _isSaving = false;
 
   @override
   void initState() {
@@ -1810,6 +1912,43 @@ class _AttachmentTileState extends State<AttachmentTile> {
     _drainDecodeQueue();
   }
 
+  Future<void> _saveAttachment(BuildContext context) async {
+    if (_isSaving) return;
+    setState(() => _isSaving = true);
+    final attachment = widget.attachment;
+    try {
+      final bytes = HanassikStore.tryDecodeAttachmentBase64(
+        attachment.dataBase64,
+      );
+      if (bytes == null || bytes.isEmpty) {
+        throw const FormatException('첨부파일 데이터가 손상되었습니다.');
+      }
+      final safeName = sanitizeAttachmentFileName(
+            attachment.name,
+            maxLength: HanassikStore.maxAttachmentNameLength,
+          ) ??
+          'attachment';
+      final savedUri = await FilePicker.saveFile(
+        fileName: safeName,
+        bytes: bytes,
+        mimeType: attachment.mimeType ?? 'application/octet-stream',
+      );
+      if (savedUri != null && context.mounted) {
+        _showNotice(context, '첨부파일을 저장했습니다.');
+      }
+    } on Object {
+      if (context.mounted) {
+        _showError(context, '첨부파일을 저장하지 못했습니다.');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSaving = false);
+      } else {
+        _isSaving = false;
+      }
+    }
+  }
+
   @override
   void dispose() {
     _cancelQueuedDecode();
@@ -1859,34 +1998,7 @@ class _AttachmentTileState extends State<AttachmentTile> {
                 child: CupertinoButton(
                   padding: EdgeInsets.zero,
                   borderRadius: BorderRadius.zero,
-                  onPressed: () async {
-                    try {
-                      final bytes = HanassikStore.tryDecodeAttachmentBase64(
-                        attachment.dataBase64,
-                      );
-                      if (bytes == null || bytes.isEmpty) {
-                        throw const FormatException('첨부파일 데이터가 손상되었습니다.');
-                      }
-                      final safeName = sanitizeAttachmentFileName(
-                            attachment.name,
-                            maxLength: HanassikStore.maxAttachmentNameLength,
-                          ) ??
-                          'attachment';
-                      final savedUri = await FilePicker.saveFile(
-                        fileName: safeName,
-                        bytes: bytes,
-                        mimeType:
-                            attachment.mimeType ?? 'application/octet-stream',
-                      );
-                      if (savedUri != null && context.mounted) {
-                        _showNotice(context, '첨부파일을 저장했습니다.');
-                      }
-                    } on Object {
-                      if (context.mounted) {
-                        _showError(context, '첨부파일을 저장하지 못했습니다.');
-                      }
-                    }
-                  },
+                  onPressed: _isSaving ? null : () => _saveAttachment(context),
                   child: Stack(
                     alignment: Alignment.bottomRight,
                     children: [
@@ -1983,7 +2095,12 @@ class NextStepPanel extends StatelessWidget {
                 children: [
                   Icon(CupertinoIcons.checkmark_alt, size: 18),
                   SizedBox(width: 6),
-                  Text('다음 항목 완료'),
+                  Flexible(
+                    child: Text(
+                      '다음 항목 완료',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -2097,7 +2214,12 @@ class TemplatesView extends StatelessWidget {
                           children: [
                             Icon(CupertinoIcons.play_arrow, size: 18),
                             SizedBox(width: 7),
-                            Text('이 템플릿으로 시작'),
+                            Flexible(
+                              child: Text(
+                                '이 템플릿으로 시작',
+                                textAlign: TextAlign.center,
+                              ),
+                            ),
                           ],
                         ),
                       ),
@@ -2389,25 +2511,48 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
                     }
                   }),
                 CupertinoFormRow(
-                  prefix: const Text('우선순위'),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: CupertinoSlidingSegmentedControl<RunPriority>(
-                      key: const Key('run_priority_control'),
-                      groupValue: _priority,
-                      children: {
-                        for (final priority in RunPriority.values)
-                          priority: ConstrainedBox(
-                            constraints: const BoxConstraints(minHeight: 48),
-                            child: Center(child: Text(priority.label)),
-                          ),
-                      },
-                      onValueChanged: (priority) {
-                        if (!_isSaving && priority != null) {
-                          setState(() => _priority = priority);
-                        }
-                      },
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('우선순위'),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: CupertinoSlidingSegmentedControl<RunPriority>(
+                          key: const Key('run_priority_control'),
+                          groupValue: _priority,
+                          children: {
+                            for (final priority in RunPriority.values)
+                              priority: ConstrainedBox(
+                                constraints:
+                                    const BoxConstraints(minHeight: 48),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                    vertical: 6,
+                                  ),
+                                  child: Center(
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        priority.label,
+                                        maxLines: 1,
+                                        softWrap: false,
+                                        textAlign: TextAlign.center,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          },
+                          onValueChanged: (priority) {
+                            if (!_isSaving && priority != null) {
+                              setState(() => _priority = priority);
+                            }
+                          },
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 CupertinoTextFormFieldRow(
@@ -2443,10 +2588,7 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
                   ? Semantics(
                       label: widget.savingLabel,
                       child: CupertinoActivityIndicator(
-                        color: _resolved(
-                          CupertinoTheme.of(context).primaryContrastingColor,
-                          context,
-                        ),
+                        color: CupertinoColors.label.resolveFrom(context),
                       ),
                     )
                   : Row(
@@ -2454,7 +2596,12 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
                       children: [
                         Icon(widget.actionIcon, size: 18),
                         const SizedBox(width: 7),
-                        Text(widget.actionLabel),
+                        Flexible(
+                          child: Text(
+                            widget.actionLabel,
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
                       ],
                     ),
             ),
@@ -2948,11 +3095,8 @@ class _AddTemplateSheetState extends State<AddTemplateSheet> {
                             ? Semantics(
                                 label: _isEditing ? '수정 중' : '저장 중',
                                 child: CupertinoActivityIndicator(
-                                  color: _resolved(
-                                    CupertinoTheme.of(context)
-                                        .primaryContrastingColor,
-                                    context,
-                                  ),
+                                  color: CupertinoColors.label
+                                      .resolveFrom(context),
                                 ),
                               )
                             : Text(_saveButtonLabel),
@@ -3265,7 +3409,9 @@ class _CupertinoIconAction extends StatelessWidget {
           child: Icon(
             icon,
             size: iconSize,
-            color: iconColor == null ? null : _resolved(iconColor!, context),
+            color: onPressed == null
+                ? CupertinoColors.inactiveGray.resolveFrom(context)
+                : (iconColor == null ? null : _resolved(iconColor!, context)),
           ),
         ),
       ),

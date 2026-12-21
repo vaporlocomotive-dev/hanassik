@@ -96,14 +96,46 @@ class _OperationsViewState extends State<OperationsView>
                 children: [
                   CupertinoSlidingSegmentedControl<_RecordType>(
                     groupValue: _type,
-                    children: const {
-                      _RecordType.staff: SizedBox(
-                        height: 48,
-                        child: Center(child: Text('직원')),
+                    children: {
+                      _RecordType.staff: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 48),
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 6,
+                          ),
+                          child: Center(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                '직원',
+                                maxLines: 1,
+                                softWrap: false,
+                                textAlign: TextAlign.center,
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
-                      _RecordType.asset: SizedBox(
-                        height: 48,
-                        child: Center(child: Text('IT 자산')),
+                      _RecordType.asset: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 48),
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 6,
+                          ),
+                          child: Center(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                'IT 자산',
+                                maxLines: 1,
+                                softWrap: false,
+                                textAlign: TextAlign.center,
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
                     },
                     onValueChanged: (type) {
@@ -783,10 +815,7 @@ class _RecordEditorState extends State<_RecordEditor> {
                   onPressed: _saving ? null : _save,
                   child: _saving
                       ? CupertinoActivityIndicator(
-                          color: CupertinoDynamicColor.resolve(
-                            CupertinoTheme.of(context).primaryContrastingColor,
-                            context,
-                          ),
+                          color: CupertinoColors.label.resolveFrom(context),
                         )
                       : Text(widget.buttonLabel),
                 ),

@@ -928,6 +928,98 @@ void main() {
         );
       }
     });
+
+    test(
+        'probes reachable descendant symlinks under ancestors reporting notFound like Android EACCES skips',
+        () {
+      const pickerPath = '/data/user/0/com.hanassik.hanassik/cache/file_picker';
+      const escapeLinkPath = '$pickerPath/escape_link';
+      const outsideTarget =
+          '/data/user/0/com.hanassik.hanassik/files/secret.txt';
+      const hiddenAncestors = {'/data/user', '/data/user/0'};
+      final probedPaths = <String>[];
+
+      fsOpsOverride = AttachmentFsOps(
+        entityTypeSync: (path, {required bool followLinks}) {
+          probedPaths.add(path);
+          if (hiddenAncestors.contains(path)) {
+            return FileSystemEntityType.notFound;
+          }
+          if (path == pickerPath) {
+            return FileSystemEntityType.directory;
+          }
+          if (path == escapeLinkPath) {
+            return FileSystemEntityType.link;
+          }
+          if (path == outsideTarget) {
+            return FileSystemEntityType.file;
+          }
+          return FileSystemEntityType.notFound;
+        },
+        resolveSymbolicLinksSync: (path, type) {
+          if (path == escapeLinkPath) {
+            return outsideTarget;
+          }
+          return path;
+        },
+        linkTargetSync: (path) => path,
+      );
+      addTearDown(() => fsOpsOverride = null);
+
+      expect(
+        fsResolveCanonicalFileSystemPath(escapeLinkPath),
+        outsideTarget,
+      );
+      expect(probedPaths, contains(escapeLinkPath));
+      expect(
+        isFilePathWithinDirectory(pickerPath, escapeLinkPath),
+        isFalse,
+      );
+    });
+
+    test(
+        'fails closed when resolveSymbolicLinksSync throws FileSystemException on non-link entities',
+        () {
+      const pickerPath = '/tmp/picker';
+      const insideFile = '/tmp/picker/file.txt';
+      const insideDir = '/tmp/picker/subdir';
+
+      fsOpsOverride = AttachmentFsOps(
+        entityTypeSync: (path, {required bool followLinks}) {
+          if (path == '/tmp' || path == pickerPath) {
+            return FileSystemEntityType.directory;
+          }
+          if (path == insideFile) {
+            return FileSystemEntityType.file;
+          }
+          if (path == insideDir) {
+            return FileSystemEntityType.directory;
+          }
+          return FileSystemEntityType.notFound;
+        },
+        resolveSymbolicLinksSync: (path, type) {
+          if (path == '/tmp' || path == pickerPath) {
+            return path;
+          }
+          throw const FileSystemException('cannot resolve');
+        },
+        linkTargetSync: (path) {
+          throw const FileSystemException('not a link');
+        },
+      );
+      addTearDown(() => fsOpsOverride = null);
+
+      expect(fsResolveCanonicalFileSystemPath(insideFile), '');
+      expect(
+        isFilePathWithinDirectory(pickerPath, insideFile),
+        isFalse,
+      );
+      expect(fsResolveCanonicalFileSystemPath(insideDir), '');
+      expect(
+        isFilePathWithinDirectory(pickerPath, insideDir),
+        isFalse,
+      );
+    });
   });
 }
 
