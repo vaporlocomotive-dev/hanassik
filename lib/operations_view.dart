@@ -185,10 +185,14 @@ class _OperationsViewState extends State<OperationsView>
             Expanded(
               child: count == 0
                   ? Center(
-                      child: Text(
-                        query.isEmpty && _filter == _Filter.all
-                            ? (_showStaff ? '등록된 직원이 없습니다' : '등록된 자산이 없습니다')
-                            : '일치하는 기록이 없습니다',
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text(
+                          query.isEmpty && _filter == _Filter.all
+                              ? (_showStaff ? '등록된 직원이 없습니다' : '등록된 자산이 없습니다')
+                              : '일치하는 기록이 없습니다',
+                          textAlign: TextAlign.center,
+                        ),
                       ),
                     )
                   : ListView.separated(
@@ -713,19 +717,38 @@ class _RecordEditorState extends State<_RecordEditor> {
                   for (final field in widget.fields)
                     CupertinoTextFormFieldRow(
                       key: ValueKey('operations_field_${field.key}'),
-                      prefix: Text(field.label),
+                      prefix: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 92),
+                        child: Text(field.label),
+                      ),
                       placeholder: field.mandatory ? '필수' : null,
                       initialValue: field.initial,
                       enabled: !_saving,
                       maxLength: field.limit,
                       maxLines: field.key == 'note' ? 4 : 1,
                       minLines: 1,
-                      validator: (value) => field.mandatory &&
-                              (value == null || value.trim().isEmpty)
-                          ? '${field.label}을(를) 입력해 주세요.'
-                          : null,
-                      onSaved: (value) =>
-                          _values[field.key] = value?.trim() ?? '',
+                      validator: (value) {
+                        final sanitized = HanassikStore.trySanitizeText(
+                          value ?? '',
+                          maxLength: field.limit,
+                          allowNewlines: field.key == 'note',
+                        );
+                        if (sanitized == null) {
+                          return '${field.label}은(는) ${field.limit}자 이내로 입력해 주세요.';
+                        }
+                        if (field.mandatory && sanitized.isEmpty) {
+                          return '${field.label}을(를) 입력해 주세요.';
+                        }
+                        return null;
+                      },
+                      onSaved: (value) {
+                        final sanitized = HanassikStore.trySanitizeText(
+                          value ?? '',
+                          maxLength: field.limit,
+                          allowNewlines: field.key == 'note',
+                        );
+                        _values[field.key] = sanitized ?? (value?.trim() ?? '');
+                      },
                     ),
                   if (relatedWork.isNotEmpty)
                     _action(
@@ -807,11 +830,11 @@ class _RecordEditorState extends State<_RecordEditor> {
                 ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-                child: CupertinoButton(
+                child: CupertinoButton.filled(
                   minimumSize: const Size.square(48),
                   color: widget.destructive
                       ? CupertinoColors.systemRed.resolveFrom(context)
-                      : CupertinoTheme.of(context).primaryColor,
+                      : null,
                   onPressed: _saving ? null : _save,
                   child: _saving
                       ? CupertinoActivityIndicator(
@@ -1160,7 +1183,12 @@ Widget _action(
         ),
       ),
     ),
-    trailing: const CupertinoListTileChevron(),
+    trailing: perform == null
+        ? const Opacity(
+            opacity: 0.4,
+            child: CupertinoListTileChevron(),
+          )
+        : const CupertinoListTileChevron(),
     onTap: perform,
   );
 }

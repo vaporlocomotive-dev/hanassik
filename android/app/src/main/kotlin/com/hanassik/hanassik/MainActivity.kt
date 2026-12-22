@@ -9,16 +9,20 @@ import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicLong
 
 class MainActivity : FlutterActivity() {
     private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pickerCacheChannel: MethodChannel? = null
+    private val engineGeneration = AtomicLong(0L)
     @Volatile
     private var engineAttached = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        pickerCacheChannel?.setMethodCallHandler(null)
+        val generation = engineGeneration.incrementAndGet()
         engineAttached = true
         val channel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -29,17 +33,29 @@ class MainActivity : FlutterActivity() {
             val appContext = applicationContext
             when (call.method) {
                 "getAppCacheDir" -> {
-                    runOffMainThread(fallback = null, result = result) {
+                    runOffMainThread(
+                        generation = generation,
+                        fallback = null,
+                        result = result,
+                    ) {
                         runCatching { appContext.cacheDir.canonicalPath }.getOrNull()
                     }
                 }
                 "getPickerCacheDir" -> {
-                    runOffMainThread(fallback = null, result = result) {
+                    runOffMainThread(
+                        generation = generation,
+                        fallback = null,
+                        result = result,
+                    ) {
                         resolvePickerCacheDir(appContext.cacheDir)?.path
                     }
                 }
                 "clearPickerCache" -> {
-                    runOffMainThread(fallback = false, result = result) {
+                    runOffMainThread(
+                        generation = generation,
+                        fallback = false,
+                        result = result,
+                    ) {
                         clearPickerCache(appContext.cacheDir)
                     }
                 }
@@ -50,6 +66,8 @@ class MainActivity : FlutterActivity() {
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         engineAttached = false
+        engineGeneration.incrementAndGet()
+        mainHandler.removeCallbacksAndMessages(null)
         pickerCacheChannel?.setMethodCallHandler(null)
         pickerCacheChannel = null
         super.cleanUpFlutterEngine(flutterEngine)
@@ -57,12 +75,14 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         engineAttached = false
+        engineGeneration.incrementAndGet()
         mainHandler.removeCallbacksAndMessages(null)
         ioExecutor.shutdown()
         super.onDestroy()
     }
 
     private fun <T> runOffMainThread(
+        generation: Long,
         fallback: T,
         result: MethodChannel.Result,
         task: () -> T,
@@ -75,14 +95,14 @@ class MainActivity : FlutterActivity() {
                     fallback
                 }
                 mainHandler.post {
-                    if (engineAttached) {
+                    if (engineAttached && engineGeneration.get() == generation) {
                         result.success(value)
                     }
                 }
             }
         } catch (_: RejectedExecutionException) {
             mainHandler.post {
-                if (engineAttached) {
+                if (engineAttached && engineGeneration.get() == generation) {
                     result.success(fallback)
                 }
             }

@@ -98,12 +98,16 @@ String _resolveCanonicalPath(String rawPath, _LinkBudget budget) {
   }
 
   var current = parsed.rootPrefix;
+  var sawUnverifiedSegment = false;
 
   for (final segment in parsed.remainder.split('/')) {
     if (segment.isEmpty || segment == '.') {
       continue;
     }
     if (segment == '..') {
+      if (sawUnverifiedSegment) {
+        return '';
+      }
       current = _parentPath(current) ?? current;
       continue;
     }
@@ -111,6 +115,7 @@ String _resolveCanonicalPath(String rawPath, _LinkBudget budget) {
     final candidate = _joinPath(current, segment);
     final type = _fsOps.entityTypeSync(candidate, followLinks: false);
     if (type == FileSystemEntityType.notFound) {
+      sawUnverifiedSegment = true;
       current = candidate;
       continue;
     }
@@ -122,10 +127,11 @@ String _resolveCanonicalPath(String rawPath, _LinkBudget budget) {
       budget.remaining--;
 
       final resolvedLink = _resolveLink(candidate, current, budget);
-      if (resolvedLink.isEmpty) {
+      if (resolvedLink.path.isEmpty) {
         return '';
       }
-      current = resolvedLink;
+      current = resolvedLink.path;
+      sawUnverifiedSegment = !resolvedLink.verified;
       continue;
     }
 
@@ -134,19 +140,23 @@ String _resolveCanonicalPath(String rawPath, _LinkBudget budget) {
       return '';
     }
     current = resolvedEntity;
+    sawUnverifiedSegment = false;
   }
 
   return normalizeCanonicalPath(current);
 }
 
-String _resolveLink(
+({String path, bool verified}) _resolveLink(
   String candidate,
   String parentDir,
   _LinkBudget budget,
 ) {
   try {
-    return normalizeCanonicalPath(
-      _fsOps.resolveSymbolicLinksSync(candidate, FileSystemEntityType.link),
+    return (
+      path: normalizeCanonicalPath(
+        _fsOps.resolveSymbolicLinksSync(candidate, FileSystemEntityType.link),
+      ),
+      verified: true,
     );
   } on FileSystemException {
     // Dangling link or unreadable target; fall back to Link.targetSync().
@@ -155,19 +165,25 @@ String _resolveLink(
   try {
     final linkTarget = _fsOps.linkTargetSync(candidate);
     if (linkTarget.isEmpty || linkTarget.contains('\u0000')) {
-      return '';
+      return (path: '', verified: false);
     }
     if (_parseAbsolutePath(linkTarget) != null) {
-      return _resolveCanonicalPath(linkTarget, budget);
+      return (
+        path: _resolveCanonicalPath(linkTarget, budget),
+        verified: false,
+      );
     }
     final forwardTarget = linkTarget.replaceAll('\\', '/');
     if (forwardTarget.startsWith('/') ||
         _windowsDriveOnlyPrefix.hasMatch(forwardTarget)) {
-      return '';
+      return (path: '', verified: false);
     }
-    return _resolveCanonicalPath(_joinPath(parentDir, linkTarget), budget);
+    return (
+      path: _resolveCanonicalPath(_joinPath(parentDir, linkTarget), budget),
+      verified: false,
+    );
   } on FileSystemException {
-    return '';
+    return (path: '', verified: false);
   }
 }
 
