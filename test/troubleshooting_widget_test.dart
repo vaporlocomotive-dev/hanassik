@@ -563,6 +563,105 @@ void main() {
     }
     expect(find.byKey(const ValueKey('troubleshooting_text')), findsOneWidget);
   });
+
+  testWidgets(
+      'preserves open troubleshooting draft across scrolling far offscreen and releases keep-alive on cancel',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues({});
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+
+    final template = WorkTemplate(
+      id: 'tpl-scroll-keepalive',
+      title: '스크롤 유지 점검',
+      steps: const ['첫 번째 확인 항목', '두 번째 확인 항목'],
+    );
+    for (var i = 1; i <= 10; i++) {
+      await store.startRun(
+        template,
+        title: '스크롤 업무 $i',
+        ticketId: 'HD-${100 + i}',
+      );
+    }
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: AnimatedBuilder(
+          animation: store,
+          builder: (context, _) => HanassikHome(store: store),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final firstRun = tester.widget<RunCard>(find.byType(RunCard).first).run;
+    final firstSection = find.byKey(ValueKey('troubleshooting_${firstRun.id}'));
+    final draftField = find.byKey(const ValueKey('troubleshooting_text'));
+    final runsScrollable = find
+        .descendant(
+          of: find.byKey(const PageStorageKey('runs_view')),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+
+    final addButton = find.descendant(
+      of: firstSection,
+      matching: find.byKey(const ValueKey('troubleshooting_add')),
+    );
+    await tester.ensureVisible(addButton);
+    await tester.pumpAndSettle();
+    await tester.tap(addButton);
+    await tester.pumpAndSettle();
+
+    final firstDraftField = find.descendant(
+      of: firstSection,
+      matching: draftField,
+    );
+    await tester.ensureVisible(firstDraftField);
+    await tester.pumpAndSettle();
+    await tester.enterText(firstDraftField, '스크롤 중 유지되는 초안');
+    await tester.pumpAndSettle();
+
+    // Scroll far down past ListView's 250px cacheExtent to the bottom run.
+    final position = tester.state<ScrollableState>(runsScrollable).position;
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(position.pixels, greaterThan(250));
+    expect(find.text(firstRun.title), findsNothing);
+
+    // Scroll back up to the first run and confirm the draft is still intact.
+    position.jumpTo(0);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(draftField);
+    await tester.pumpAndSettle();
+    expect(draftField, findsOneWidget);
+    expect(
+      tester.widget<CupertinoTextField>(draftField).controller!.text,
+      '스크롤 중 유지되는 초안',
+    );
+
+    // Cancel releases keep-alive; scrolling away and back must keep it closed.
+    final cancelButton = find.descendant(
+      of: firstSection,
+      matching: find.widgetWithText(CupertinoButton, '취소'),
+    );
+    await tester.ensureVisible(cancelButton);
+    await tester.tap(cancelButton);
+    await tester.pumpAndSettle();
+    expect(draftField, findsNothing);
+
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    position.jumpTo(0);
+    await tester.pumpAndSettle();
+    expect(draftField, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }
 
 String _formatLocalTime(DateTime value) {

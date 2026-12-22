@@ -12,12 +12,16 @@ const int _maxEmptyStreamChunks = 1024;
 /// Normalizes an absolute filesystem path into a canonical forward-slash form.
 ///
 /// Returns an empty string for relative, empty, or NUL-containing paths.
-String normalizeCanonicalPath(String rawPath) {
+String normalizeCanonicalPath(
+  String rawPath, {
+  bool backslashIsSeparator = true,
+}) {
   if (rawPath.isEmpty || rawPath.contains('\u0000')) {
     return '';
   }
 
-  final forwardSlashes = rawPath.replaceAll('\\', '/');
+  final forwardSlashes =
+      backslashIsSeparator ? rawPath.replaceAll('\\', '/') : rawPath;
   late final String rootPrefix;
   late final String remainder;
 
@@ -64,9 +68,16 @@ bool isPathWithinDirectory(
   String targetPath, {
   bool allowEqual = false,
   bool? caseSensitive,
+  bool backslashIsSeparator = true,
 }) {
-  final canonicalRoot = normalizeCanonicalPath(rootPath);
-  final canonicalTarget = normalizeCanonicalPath(targetPath);
+  final canonicalRoot = normalizeCanonicalPath(
+    rootPath,
+    backslashIsSeparator: backslashIsSeparator,
+  );
+  final canonicalTarget = normalizeCanonicalPath(
+    targetPath,
+    backslashIsSeparator: backslashIsSeparator,
+  );
   if (canonicalRoot.isEmpty || canonicalTarget.isEmpty) {
     return false;
   }
@@ -101,6 +112,7 @@ bool isFilePathWithinDirectory(
     canonicalTarget,
     allowEqual: allowEqual,
     caseSensitive: fsIsCaseSensitiveFileSystem,
+    backslashIsSeparator: fsBackslashIsSeparator,
   );
 }
 

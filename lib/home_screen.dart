@@ -62,6 +62,10 @@ const _brandTint = CupertinoDynamicColor.withBrightness(
   color: Color(0xFFE7F0EA),
   darkColor: Color(0xFF193126),
 );
+const _brandContrastingColor = CupertinoDynamicColor.withBrightness(
+  color: CupertinoColors.white,
+  darkColor: Color(0xFF0D100E),
+);
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, @visibleForTesting this.loadStore});
@@ -403,8 +407,6 @@ class _HanassikHomeState extends State<HanassikHome> {
   Future<void> _showBackupActions(BuildContext context) async {
     if (_isHandlingBackup) return;
     setState(() => _isHandlingBackup = true);
-    final pickedPaths = <String>[];
-    String? pickerCacheDir;
     bool? export;
 
     try {
@@ -452,50 +454,64 @@ class _HanassikHomeState extends State<HanassikHome> {
         return;
       }
 
-      final file = await FilePicker.pickFile();
-      if (file == null) return;
-      final extracted = _extractPickedFilePath(file);
-      if (extracted.isInvalid) {
-        throw const _BackupUserException('지원되는 하나씩 백업 파일을 선택하세요.');
-      }
-      final filePath = extracted.path;
-      final enforceAndroidPickerBoundary =
-          !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-      if (filePath != null && filePath.isNotEmpty) {
-        pickedPaths.add(filePath);
-        pickerCacheDir = await PickerCacheBridge.getPickerCacheDir();
-        if (pickerCacheDir != null) {
-          if (!isFilePathWithinDirectory(pickerCacheDir, filePath)) {
+      String? noticeMessage;
+      await _runSerializedPickerOperation(() async {
+        final pickedPaths = <String>[];
+        String? pickerCacheDir;
+        try {
+          final file = await FilePicker.pickFile();
+          if (file == null) return;
+          final extracted = _extractPickedFilePath(file);
+          if (extracted.isInvalid) {
             throw const _BackupUserException('지원되는 하나씩 백업 파일을 선택하세요.');
           }
-        } else if (enforceAndroidPickerBoundary) {
-          throw const _BackupUserException('지원되는 하나씩 백업 파일을 선택하세요.');
+          final filePath = extracted.path;
+          final enforceAndroidPickerBoundary =
+              !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+          if (filePath != null && filePath.isNotEmpty) {
+            pickedPaths.add(filePath);
+            pickerCacheDir = await PickerCacheBridge.getPickerCacheDir();
+            if (pickerCacheDir != null) {
+              if (!isFilePathWithinDirectory(pickerCacheDir, filePath)) {
+                throw const _BackupUserException('지원되는 하나씩 백업 파일을 선택하세요.');
+              }
+            } else if (enforceAndroidPickerBoundary) {
+              throw const _BackupUserException('지원되는 하나씩 백업 파일을 선택하세요.');
+            }
+          }
+          final knownLength = file.lengthSync() ?? await file.length();
+          if (knownLength != null && knownLength <= 0) {
+            throw const _BackupUserException('지원되는 하나씩 백업 파일을 선택하세요.');
+          }
+          if (knownLength != null &&
+              knownLength > HanassikStore.maxBackupBytes) {
+            throw const _BackupUserException('백업 파일 용량 한도를 초과했습니다.');
+          }
+          final bytes = await readBoundedStream(
+            file.readAsByteStream(),
+            maxBytes: HanassikStore.maxBackupBytes,
+          );
+          if (bytes == null || bytes.isEmpty) {
+            throw const _BackupUserException('백업 파일을 읽을 수 없거나 용량 한도를 초과했습니다.');
+          }
+          if (!context.mounted) return;
+          final ({int templates, int runs, int staff, int assets}) imported;
+          try {
+            imported = await widget.store.importBackup(bytes);
+          } on FormatException catch (error) {
+            throw _BackupUserException(error.message);
+          }
+          noticeMessage =
+              '템플릿 ${imported.templates}개, 업무 ${imported.runs}개, 직원 ${imported.staff}명, 자산 ${imported.assets}개를 가져왔습니다.';
+        } finally {
+          await _cleanupPickerTemporaryFiles(
+            pickedPaths: pickedPaths,
+            pickerCacheDir: pickerCacheDir,
+          );
         }
-      }
-      final knownLength = file.lengthSync() ?? await file.length();
-      if (knownLength != null &&
-          (knownLength <= 0 || knownLength > HanassikStore.maxBackupBytes)) {
-        throw const _BackupUserException('백업 파일 용량 한도를 초과했습니다.');
-      }
-      final bytes = await readBoundedStream(
-        file.readAsByteStream(),
-        maxBytes: HanassikStore.maxBackupBytes,
-      );
-      if (bytes == null || bytes.isEmpty) {
-        throw const _BackupUserException('백업 파일을 읽을 수 없거나 용량 한도를 초과했습니다.');
-      }
-      if (!context.mounted) return;
-      final ({int templates, int runs, int staff, int assets}) imported;
-      try {
-        imported = await widget.store.importBackup(bytes);
-      } on FormatException catch (error) {
-        throw _BackupUserException(error.message);
-      }
-      if (context.mounted) {
-        _showNotice(
-          context,
-          '템플릿 ${imported.templates}개, 업무 ${imported.runs}개, 직원 ${imported.staff}명, 자산 ${imported.assets}개를 가져왔습니다.',
-        );
+      });
+      if (context.mounted && noticeMessage != null) {
+        _showNotice(context, noticeMessage!);
       }
     } on _BackupUserException catch (error) {
       if (context.mounted) _showError(context, error.message);
@@ -511,19 +527,10 @@ class _HanassikHomeState extends State<HanassikHome> {
         );
       }
     } finally {
-      try {
-        if (export == false) {
-          await _cleanupPickerTemporaryFiles(
-            pickedPaths: pickedPaths,
-            pickerCacheDir: pickerCacheDir,
-          );
-        }
-      } finally {
-        if (mounted) {
-          setState(() => _isHandlingBackup = false);
-        } else {
-          _isHandlingBackup = false;
-        }
+      if (mounted) {
+        setState(() => _isHandlingBackup = false);
+      } else {
+        _isHandlingBackup = false;
       }
     }
   }
@@ -910,9 +917,6 @@ class _RunsViewState extends State<RunsView>
 
     try {
       final deleted = await store.deleteRun(run.id);
-      if (deleted && run.attachments.isNotEmpty) {
-        await _clearPickerTemporaryFiles();
-      }
       if (deleted && context.mounted) {
         _showNotice(context, '"${run.title}" 업무를 삭제했습니다.');
       }
@@ -977,13 +981,7 @@ class _RunsViewState extends State<RunsView>
     }
 
     try {
-      final hadAttachments = store.runs.any(
-        (run) => run.isDone && run.attachments.isNotEmpty,
-      );
       final deletedCount = await store.deleteCompletedRuns();
-      if (hadAttachments && deletedCount > 0) {
-        await _clearPickerTemporaryFiles();
-      }
       if (!context.mounted || deletedCount == 0) {
         return;
       }
@@ -1018,232 +1016,235 @@ class _RunsViewState extends State<RunsView>
     }
 
     _isPickingAttachments = true;
-    final pickedPaths = <String>[];
-    String? pickerCacheDir;
-
     try {
-      final List<PlatformFile> files;
-      try {
-        files = await FilePicker.pickFiles();
-      } on Object {
-        if (context.mounted) {
-          _showError(context, '첨부파일을 선택하지 못했습니다.');
-        }
-        return;
-      }
+      String? errorMessage;
+      String? noticeMessage;
+      await _runSerializedPickerOperation(() async {
+        final pickedPaths = <String>[];
+        String? pickerCacheDir;
 
-      if (files.isEmpty) {
-        return;
-      }
+        try {
+          final List<PlatformFile> files;
+          try {
+            files = await FilePicker.pickFiles();
+          } on Object {
+            errorMessage = '첨부파일을 선택하지 못했습니다.';
+            return;
+          }
 
-      for (final file in files) {
-        final extracted = _extractPickedFilePath(file);
-        final path = extracted.path;
-        if (path != null && path.isNotEmpty) {
-          pickedPaths.add(path);
-        }
-      }
+          if (files.isEmpty) {
+            return;
+          }
 
-      if (pickedPaths.isNotEmpty) {
-        pickerCacheDir = await PickerCacheBridge.getPickerCacheDir();
-      }
+          for (final file in files) {
+            final extracted = _extractPickedFilePath(file);
+            final path = extracted.path;
+            if (path != null && path.isNotEmpty) {
+              pickedPaths.add(path);
+            }
+          }
 
-      final currentRunIndex =
-          store.runs.indexWhere((item) => item.id == run.id);
-      if (currentRunIndex == -1) {
-        if (context.mounted) {
-          _showError(context, '첨부파일을 저장하지 못했습니다.');
-        }
-        return;
-      }
-      final currentRun = store.runs[currentRunIndex];
-      final remainingSlots =
-          HanassikStore.maxAttachmentsPerRun - currentRun.attachments.length;
-      if (remainingSlots <= 0) {
-        if (context.mounted) {
-          _showError(
-            context,
-            '첨부파일은 업무당 최대 ${HanassikStore.maxAttachmentsPerRun}개까지 가능합니다.',
-          );
-        }
-        return;
-      }
+          if (pickedPaths.isNotEmpty) {
+            pickerCacheDir = await PickerCacheBridge.getPickerCacheDir();
+          }
 
-      var remainingEncodedBudget = store.remainingAttachmentEncodedBytes;
-      var remainingPayloadBytes = store.remainingRunsPayloadBytes;
-      var remainingImagePixels = HanassikStore.maxImagePixelsPerRun -
-          HanassikStore.runImagePixelCount(currentRun.attachments);
-      final attachments = <WorkAttachment>[];
-      var skippedCount = 0;
-      var hadReadError = false;
-      final enforceAndroidPickerBoundary =
-          !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-      for (final file in files.take(HanassikStore.maxRawAttachmentsPerEntry)) {
-        if (attachments.length >= remainingSlots) {
-          skippedCount++;
-          continue;
-        }
+          final currentRunIndex =
+              store.runs.indexWhere((item) => item.id == run.id);
+          if (currentRunIndex == -1) {
+            errorMessage = '첨부파일을 저장하지 못했습니다.';
+            return;
+          }
+          final currentRun = store.runs[currentRunIndex];
+          final remainingSlots = HanassikStore.maxAttachmentsPerRun -
+              currentRun.attachments.length;
+          if (remainingSlots <= 0) {
+            errorMessage =
+                '첨부파일은 업무당 최대 ${HanassikStore.maxAttachmentsPerRun}개까지 가능합니다.';
+            return;
+          }
 
-        final extracted = _extractPickedFilePath(file);
-        if (extracted.isInvalid) {
-          skippedCount++;
-          continue;
-        }
-        final filePath = extracted.path;
-        if (filePath != null && filePath.isNotEmpty) {
-          if (pickerCacheDir != null) {
-            if (!isFilePathWithinDirectory(pickerCacheDir, filePath)) {
+          var remainingEncodedBudget = store.remainingAttachmentEncodedBytes;
+          var remainingPayloadBytes = store.remainingRunsPayloadBytes;
+          var remainingImagePixels = HanassikStore.maxImagePixelsPerRun -
+              HanassikStore.runImagePixelCount(currentRun.attachments);
+          final attachments = <WorkAttachment>[];
+          var skippedCount = 0;
+          var hadReadError = false;
+          final enforceAndroidPickerBoundary =
+              !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+          for (final file
+              in files.take(HanassikStore.maxRawAttachmentsPerEntry)) {
+            if (attachments.length >= remainingSlots) {
               skippedCount++;
               continue;
             }
-          } else if (enforceAndroidPickerBoundary) {
-            skippedCount++;
-            continue;
-          }
-        }
 
-        final sanitizedName = sanitizeAttachmentFileName(
-          file.name,
-          maxLength: HanassikStore.maxAttachmentNameLength,
-        );
-        if (sanitizedName == null) {
-          skippedCount++;
-          continue;
-        }
+            final extracted = _extractPickedFilePath(file);
+            if (extracted.isInvalid) {
+              skippedCount++;
+              continue;
+            }
+            final filePath = extracted.path;
+            if (filePath != null && filePath.isNotEmpty) {
+              if (pickerCacheDir != null) {
+                if (!isFilePathWithinDirectory(pickerCacheDir, filePath)) {
+                  skippedCount++;
+                  continue;
+                }
+              } else if (enforceAndroidPickerBoundary) {
+                skippedCount++;
+                continue;
+              }
+            }
 
-        final attachmentId = HanassikStore.newId();
-        final hasLeadingComma =
-            currentRun.attachments.isNotEmpty || attachments.isNotEmpty;
-        final shellJsonBytes = HanassikStore.utf8ByteLength(
-              jsonEncode(
-                WorkAttachment(
-                  id: attachmentId,
-                  name: sanitizedName,
-                  dataBase64: '',
-                  mimeType: 'application/pdf',
-                ).toJson(),
-              ),
-            ) +
-            (hasLeadingComma ? 1 : 0);
-        final effectiveEncodedBudget = math.min(
-          remainingEncodedBudget,
-          math.max(0, remainingPayloadBytes - shellJsonBytes),
-        );
-        final maxRawBytesByBudget = (effectiveEncodedBudget ~/ 4) * 3;
-        final maxBytesForFile = math.min(
-          HanassikStore.maxAttachmentBytes,
-          maxRawBytesByBudget,
-        );
-        if (maxBytesForFile <= 0) {
-          skippedCount++;
-          continue;
-        }
+            final sanitizedName = sanitizeAttachmentFileName(
+              file.name,
+              maxLength: HanassikStore.maxAttachmentNameLength,
+            );
+            if (sanitizedName == null) {
+              skippedCount++;
+              continue;
+            }
 
-        int? knownLength;
-        try {
-          knownLength = file.lengthSync() ?? await file.length();
-        } on Object {
-          hadReadError = true;
-          skippedCount++;
-          continue;
-        }
-        if (knownLength != null &&
-            (knownLength <= 0 || knownLength > maxBytesForFile)) {
-          skippedCount++;
-          continue;
-        }
-
-        Uint8List? bytes;
-        try {
-          bytes = await readBoundedStream(
-            file.readAsByteStream(),
-            maxBytes: maxBytesForFile,
-          );
-        } on Object {
-          hadReadError = true;
-          bytes = null;
-        }
-        if (bytes == null || bytes.isEmpty) {
-          skippedCount++;
-          continue;
-        }
-
-        final inspection = HanassikStore.inspectImageBytes(bytes);
-        final String? mimeType;
-        if (inspection.isRecognizedImage) {
-          if (!inspection.isValid ||
-              inspection.totalPixels > remainingImagePixels) {
-            skippedCount++;
-            continue;
-          }
-          mimeType = inspection.mimeType;
-        } else {
-          mimeType = HanassikStore.detectNonImageMimeType(sanitizedName, bytes);
-        }
-
-        final encoded = base64Encode(bytes);
-        final candidate = WorkAttachment(
-          id: attachmentId,
-          name: sanitizedName,
-          dataBase64: encoded,
-          mimeType: mimeType,
-        );
-        final addedJsonBytes =
-            HanassikStore.utf8ByteLength(jsonEncode(candidate.toJson())) +
+            final attachmentId = HanassikStore.newId();
+            final hasLeadingComma =
+                currentRun.attachments.isNotEmpty || attachments.isNotEmpty;
+            final shellJsonBytes = HanassikStore.utf8ByteLength(
+                  jsonEncode(
+                    WorkAttachment(
+                      id: attachmentId,
+                      name: sanitizedName,
+                      dataBase64: '',
+                      mimeType: 'application/pdf',
+                    ).toJson(),
+                  ),
+                ) +
                 (hasLeadingComma ? 1 : 0);
-        if (encoded.length > remainingEncodedBudget ||
-            addedJsonBytes > remainingPayloadBytes) {
-          skippedCount++;
-          continue;
+            final effectiveEncodedBudget = math.min(
+              remainingEncodedBudget,
+              math.max(0, remainingPayloadBytes - shellJsonBytes),
+            );
+            final maxRawBytesByBudget = (effectiveEncodedBudget ~/ 4) * 3;
+            final maxBytesForFile = math.min(
+              HanassikStore.maxAttachmentBytes,
+              maxRawBytesByBudget,
+            );
+            if (maxBytesForFile <= 0) {
+              skippedCount++;
+              continue;
+            }
+
+            int? knownLength;
+            try {
+              knownLength = file.lengthSync() ?? await file.length();
+            } on Object {
+              hadReadError = true;
+              skippedCount++;
+              continue;
+            }
+            if (knownLength != null &&
+                (knownLength <= 0 || knownLength > maxBytesForFile)) {
+              skippedCount++;
+              continue;
+            }
+
+            Uint8List? bytes;
+            try {
+              bytes = await readBoundedStream(
+                file.readAsByteStream(),
+                maxBytes: maxBytesForFile,
+              );
+            } on Object {
+              hadReadError = true;
+              bytes = null;
+            }
+            if (bytes == null || bytes.isEmpty) {
+              skippedCount++;
+              continue;
+            }
+
+            final inspection = HanassikStore.inspectImageBytes(bytes);
+            final String? mimeType;
+            if (inspection.isRecognizedImage) {
+              if (!inspection.isValid ||
+                  inspection.totalPixels > remainingImagePixels) {
+                skippedCount++;
+                continue;
+              }
+              mimeType = inspection.mimeType;
+            } else {
+              mimeType =
+                  HanassikStore.detectNonImageMimeType(sanitizedName, bytes);
+            }
+
+            final encoded = base64Encode(bytes);
+            final candidate = WorkAttachment(
+              id: attachmentId,
+              name: sanitizedName,
+              dataBase64: encoded,
+              mimeType: mimeType,
+            );
+            final addedJsonBytes =
+                HanassikStore.utf8ByteLength(jsonEncode(candidate.toJson())) +
+                    (hasLeadingComma ? 1 : 0);
+            if (encoded.length > remainingEncodedBudget ||
+                addedJsonBytes > remainingPayloadBytes) {
+              skippedCount++;
+              continue;
+            }
+
+            remainingEncodedBudget -= encoded.length;
+            remainingPayloadBytes -= addedJsonBytes;
+            if (inspection.isRecognizedImage) {
+              remainingImagePixels -= inspection.totalPixels;
+            }
+
+            attachments.add(candidate);
+          }
+
+          if (files.length > HanassikStore.maxRawAttachmentsPerEntry) {
+            skippedCount +=
+                files.length - HanassikStore.maxRawAttachmentsPerEntry;
+          }
+
+          if (attachments.isEmpty && hadReadError) {
+            errorMessage = '첨부파일을 선택하지 못했습니다.';
+            return;
+          }
+
+          bool saved;
+          try {
+            saved = await store.addAttachments(run.id, attachments);
+          } on Object {
+            saved = false;
+          }
+          if (!context.mounted) {
+            return;
+          }
+          if (!saved) {
+            errorMessage = '첨부파일을 저장하지 못했습니다.';
+            return;
+          }
+
+          noticeMessage = skippedCount == 0
+              ? '첨부파일 ${attachments.length}개를 추가했습니다.'
+              : '첨부파일 ${attachments.length}개를 추가하고 $skippedCount개는 제외했습니다.';
+        } finally {
+          await _cleanupPickerTemporaryFiles(
+            pickedPaths: pickedPaths,
+            pickerCacheDir: pickerCacheDir,
+          );
         }
-
-        remainingEncodedBudget -= encoded.length;
-        remainingPayloadBytes -= addedJsonBytes;
-        if (inspection.isRecognizedImage) {
-          remainingImagePixels -= inspection.totalPixels;
+      });
+      if (context.mounted) {
+        if (errorMessage != null) {
+          _showError(context, errorMessage!);
+        } else if (noticeMessage != null) {
+          _showNotice(context, noticeMessage!);
         }
-
-        attachments.add(candidate);
       }
-
-      if (files.length > HanassikStore.maxRawAttachmentsPerEntry) {
-        skippedCount += files.length - HanassikStore.maxRawAttachmentsPerEntry;
-      }
-
-      if (attachments.isEmpty && hadReadError) {
-        if (context.mounted) {
-          _showError(context, '첨부파일을 선택하지 못했습니다.');
-        }
-        return;
-      }
-
-      bool saved;
-      try {
-        saved = await store.addAttachments(run.id, attachments);
-      } on Object {
-        saved = false;
-      }
-      if (!context.mounted) {
-        return;
-      }
-      if (!saved) {
-        _showError(context, '첨부파일을 저장하지 못했습니다.');
-        return;
-      }
-
-      final message = skippedCount == 0
-          ? '첨부파일 ${attachments.length}개를 추가했습니다.'
-          : '첨부파일 ${attachments.length}개를 추가하고 $skippedCount개는 제외했습니다.';
-      _showNotice(context, message);
     } finally {
-      try {
-        await _cleanupPickerTemporaryFiles(
-          pickedPaths: pickedPaths,
-          pickerCacheDir: pickerCacheDir,
-        );
-      } finally {
-        _isPickingAttachments = false;
-      }
+      _isPickingAttachments = false;
     }
   }
 
@@ -1259,9 +1260,7 @@ class _RunsViewState extends State<RunsView>
 
     try {
       final removed = await store.removeAttachment(run.id, attachment.id);
-      if (removed) {
-        await _clearPickerTemporaryFiles();
-      } else if (context.mounted) {
+      if (!removed && context.mounted) {
         _showError(context, '첨부파일을 삭제하지 못했습니다.');
       }
     } on Object {
@@ -1656,6 +1655,17 @@ class RunCard extends StatelessWidget {
   }
 }
 
+Widget _formPrefixLabel(String label, {double width = 74}) {
+  return SizedBox(
+    width: width,
+    child: FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: Text(label, maxLines: 1, softWrap: false),
+    ),
+  );
+}
+
 enum _RunAction { waiting, copy, delete }
 
 class _ChecklistRow extends StatelessWidget {
@@ -1689,6 +1699,7 @@ class _ChecklistRow extends StatelessWidget {
                 child: CupertinoCheckbox(
                   value: value,
                   activeColor: _brandColor.resolveFrom(context),
+                  checkColor: _brandContrastingColor.resolveFrom(context),
                   onChanged: (_) {},
                 ),
               ),
@@ -2010,8 +2021,16 @@ class _AttachmentTileState extends State<AttachmentTile> {
                           color: _surfaceColor(context),
                           borderRadius: BorderRadius.circular(8),
                         ),
-                        child: const Icon(CupertinoIcons.arrow_down_to_line,
-                            size: 17),
+                        child: _isSaving
+                            ? CupertinoActivityIndicator(
+                                radius: 8,
+                                color:
+                                    CupertinoColors.label.resolveFrom(context),
+                              )
+                            : const Icon(
+                                CupertinoIcons.arrow_down_to_line,
+                                size: 17,
+                              ),
                       ),
                     ],
                   ),
@@ -2463,10 +2482,7 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
               children: [
                 CupertinoTextFormFieldRow(
                   key: const Key('run_title_field'),
-                  prefix: const SizedBox(
-                    width: 74,
-                    child: Text('업무 제목'),
-                  ),
+                  prefix: _formPrefixLabel('업무 제목'),
                   controller: _titleController,
                   enabled: !_isSaving,
                   placeholder: '제목 입력',
@@ -2557,7 +2573,7 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
                 ),
                 CupertinoTextFormFieldRow(
                   key: const Key('run_note_field'),
-                  prefix: const SizedBox(width: 74, child: Text('메모')),
+                  prefix: _formPrefixLabel('메모'),
                   controller: _noteController,
                   enabled: !_isSaving,
                   placeholder: '조치 내용, 대기 사유 또는 인수인계 메모',
@@ -2628,7 +2644,7 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
   ) {
     return CupertinoTextFormFieldRow(
       key: Key(key),
-      prefix: SizedBox(width: 74, child: Text(label)),
+      prefix: _formPrefixLabel(label),
       controller: controller,
       enabled: !_isSaving,
       placeholder: '선택 사항',
@@ -2654,7 +2670,7 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
     ValueChanged<String?> update,
   ) {
     return CupertinoFormRow(
-      prefix: SizedBox(width: 74, child: Text(title)),
+      prefix: _formPrefixLabel(title),
       child: CupertinoButton(
         key: ValueKey(title),
         minimumSize: const Size.square(48),
@@ -2921,10 +2937,7 @@ class _AddTemplateSheetState extends State<AddTemplateSheet> {
                       children: [
                         CupertinoTextFormFieldRow(
                           key: const Key('template_title_field'),
-                          prefix: const SizedBox(
-                            width: 94,
-                            child: Text('템플릿 이름'),
-                          ),
+                          prefix: _formPrefixLabel('템플릿 이름', width: 94),
                           controller: _titleController,
                           enabled: !_isSaving,
                           placeholder: '이름 입력',
@@ -3358,7 +3371,7 @@ class _CupertinoCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = MediaQuery.platformBrightnessOf(context) == Brightness.dark;
+    final isDark = CupertinoTheme.brightnessOf(context) == Brightness.dark;
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -3788,6 +3801,39 @@ String _formatDateTime(DateTime timestamp) {
   }
 }
 
+bool _pickerOperationActive = false;
+final List<Completer<void>> _pickerOperationWaiters = <Completer<void>>[];
+
+@visibleForTesting
+void resetPickerOperationQueueForTests() {
+  _pickerOperationActive = false;
+  for (final waiter in _pickerOperationWaiters) {
+    if (!waiter.isCompleted) {
+      waiter.complete();
+    }
+  }
+  _pickerOperationWaiters.clear();
+}
+
+Future<T> _runSerializedPickerOperation<T>(
+  Future<T> Function() action,
+) async {
+  while (_pickerOperationActive) {
+    final waiter = Completer<void>();
+    _pickerOperationWaiters.add(waiter);
+    await waiter.future;
+  }
+  _pickerOperationActive = true;
+  try {
+    return await action();
+  } finally {
+    _pickerOperationActive = false;
+    while (_pickerOperationWaiters.isNotEmpty) {
+      _pickerOperationWaiters.removeAt(0).complete();
+    }
+  }
+}
+
 Future<void> _cleanupPickerTemporaryFiles({
   required List<String> pickedPaths,
   required String? pickerCacheDir,
@@ -3820,26 +3866,6 @@ Future<void> _cleanupPickerTemporaryFiles({
   }
 
   if (pickerCacheDir != null || !platformCleared) {
-    try {
-      await PickerCacheBridge.clearPickerCache();
-    } on Object {
-      // The operating system can still evict the temporary cache.
-    }
-  }
-}
-
-Future<void> _clearPickerTemporaryFiles() async {
-  if (kIsWeb ||
-      (defaultTargetPlatform != TargetPlatform.android &&
-          defaultTargetPlatform != TargetPlatform.iOS)) {
-    return;
-  }
-  try {
-    await FilePicker.clearTemporaryFiles();
-  } on Object {
-    // The operating system can still evict the temporary cache.
-  }
-  if (defaultTargetPlatform == TargetPlatform.android) {
     try {
       await PickerCacheBridge.clearPickerCache();
     } on Object {

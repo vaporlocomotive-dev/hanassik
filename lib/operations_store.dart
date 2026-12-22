@@ -619,23 +619,26 @@ extension OperationsStore on HanassikStore {
     final mergedAssets = [...assets];
     final assetIds = assets.map((record) => record.id).toSet();
     final assetTags = assets.map((record) => _operationKey(record.tag)).toSet();
-    final addedAssetIds = <String>{};
     for (final record in incoming.assets) {
       if (!assetIds.add(record.id)) continue;
       if (!assetTags.add(_operationKey(record.tag))) {
         throw const OperationsException('같은 자산 번호를 사용한 다른 장비가 있습니다.');
       }
       mergedAssets.add(record);
-      addedAssetIds.add(record.id);
     }
 
     final mergedEvents = [...assetEvents];
-    final eventIds = assetEvents.map((record) => record.id).toSet();
+    final eventsById = {for (final event in assetEvents) event.id: event};
     for (final event in incoming.events) {
-      if (!addedAssetIds.contains(event.assetId)) continue;
-      if (!eventIds.add(event.id)) {
-        throw const OperationsException('같은 ID를 사용한 다른 장비 이력이 있습니다.');
+      if (!assetIds.contains(event.assetId)) continue;
+      final existingEvent = eventsById[event.id];
+      if (existingEvent != null) {
+        if (!_sameAssetEvent(existingEvent, event)) {
+          throw const OperationsException('같은 ID를 사용한 다른 장비 이력이 있습니다.');
+        }
+        continue;
       }
+      eventsById[event.id] = event;
       mergedEvents.add(event);
     }
 
@@ -647,6 +650,16 @@ extension OperationsStore on HanassikStore {
     _checkOperationsCapacity(merged);
     return merged;
   }
+}
+
+bool _sameAssetEvent(AssetEvent first, AssetEvent second) {
+  return first.id == second.id &&
+      first.assetId == second.assetId &&
+      first.staffId == second.staffId &&
+      first.runId == second.runId &&
+      first.kind == second.kind &&
+      first.at.isAtSameMomentAs(second.at) &&
+      first.note == second.note;
 }
 
 _OperationsData _compactOperationsToBudget(

@@ -1020,6 +1020,239 @@ void main() {
         isFalse,
       );
     });
+
+    test('fails closed on parent traversal after unverified hidden symlink',
+        () {
+      const hiddenLinkPath = '/data/user/0/hidden_link';
+      const linkTarget = '/data/user/0/com.hanassik.hanassik/cache/file_picker';
+      const hiddenAncestors = {'/data/user', '/data/user/0'};
+
+      fsOpsOverride = AttachmentFsOps(
+        entityTypeSync: (path, {required bool followLinks}) {
+          if (hiddenAncestors.contains(path)) {
+            return FileSystemEntityType.notFound;
+          }
+          if (path == hiddenLinkPath) {
+            return FileSystemEntityType.link;
+          }
+          return FileSystemEntityType.notFound;
+        },
+        resolveSymbolicLinksSync: (path, type) {
+          if (path == hiddenLinkPath) {
+            throw const FileSystemException('EACCES');
+          }
+          return path;
+        },
+        linkTargetSync: (path) {
+          if (path == hiddenLinkPath) {
+            return linkTarget;
+          }
+          throw const FileSystemException('not a link');
+        },
+      );
+      addTearDown(() => fsOpsOverride = null);
+
+      const traversalPath =
+          '/data/user/0/hidden_link/../com.hanassik.hanassik/cache/file_picker/ok.txt';
+      expect(fsResolveCanonicalFileSystemPath(traversalPath), '');
+      expect(
+        isFilePathWithinDirectory(
+          '/data/user/0/com.hanassik.hanassik/cache/file_picker',
+          traversalPath,
+        ),
+        isFalse,
+      );
+    });
+
+    test('fails closed on parent traversal after unverified dangling symlink',
+        () {
+      const danglingDirPath = '/tmp/picker/dangling_dir';
+      const danglingTargetPath = '/tmp/picker/missing_sub';
+      const realDirs = {'/tmp', '/tmp/picker'};
+
+      fsOpsOverride = AttachmentFsOps(
+        entityTypeSync: (path, {required bool followLinks}) {
+          if (realDirs.contains(path)) {
+            return FileSystemEntityType.directory;
+          }
+          if (path == danglingDirPath) {
+            return FileSystemEntityType.link;
+          }
+          return FileSystemEntityType.notFound;
+        },
+        resolveSymbolicLinksSync: (path, type) {
+          if (realDirs.contains(path)) {
+            return path;
+          }
+          throw const FileSystemException('dangling target');
+        },
+        linkTargetSync: (path) {
+          if (path == danglingDirPath) {
+            return danglingTargetPath;
+          }
+          throw const FileSystemException('not a link');
+        },
+      );
+      addTearDown(() => fsOpsOverride = null);
+
+      const traversalPath = '$danglingDirPath/../ok.txt';
+      expect(fsResolveCanonicalFileSystemPath(traversalPath), '');
+      expect(
+        isFilePathWithinDirectory('/tmp/picker', traversalPath),
+        isFalse,
+      );
+    });
+
+    test(
+        'allows parent traversal after verified subdirectory under unverified ancestors',
+        () {
+      const cacheRoot = '/data/user/0/com.hanassik.hanassik/cache';
+      const pickerPath = '$cacheRoot/file_picker';
+      const subPath = '$pickerPath/sub';
+      const hiddenAncestors = {'/data/user', '/data/user/0'};
+      const realDirs = {
+        '/data/user/0/com.hanassik.hanassik',
+        cacheRoot,
+        pickerPath,
+        subPath,
+      };
+
+      fsOpsOverride = AttachmentFsOps(
+        entityTypeSync: (path, {required bool followLinks}) {
+          if (hiddenAncestors.contains(path)) {
+            return FileSystemEntityType.notFound;
+          }
+          if (realDirs.contains(path)) {
+            return FileSystemEntityType.directory;
+          }
+          return FileSystemEntityType.notFound;
+        },
+        resolveSymbolicLinksSync: (path, type) {
+          if (realDirs.contains(path)) {
+            return path;
+          }
+          throw const FileSystemException('unresolvable');
+        },
+        linkTargetSync: (path) {
+          throw const FileSystemException('not a link');
+        },
+      );
+      addTearDown(() => fsOpsOverride = null);
+
+      const traversalPath = '$subPath/../ok.txt';
+      expect(
+        fsResolveCanonicalFileSystemPath(traversalPath),
+        '$pickerPath/ok.txt',
+      );
+      expect(isFilePathWithinDirectory(pickerPath, traversalPath), isTrue);
+
+      const directPath = '$pickerPath/ok.txt';
+      expect(fsResolveCanonicalFileSystemPath(directPath), directPath);
+      expect(isFilePathWithinDirectory(pickerPath, directPath), isTrue);
+    });
+
+    group('cleanup hardening', () {
+      late Directory tempBase;
+      late Directory pickerDir;
+
+      setUp(() {
+        tempBase = Directory.systemTemp.createTempSync('hanassik_cleanup_');
+        pickerDir = Directory('${tempBase.path}/file_picker')..createSync();
+      });
+
+      tearDown(() {
+        if (tempBase.existsSync()) {
+          tempBase.deleteSync(recursive: true);
+        }
+      });
+
+      test('clears deeply nested picker cache beyond sixteen levels', () {
+        var current = pickerDir;
+        for (var depth = 0; depth < 24; depth++) {
+          current = Directory('${current.path}/d$depth')..createSync();
+        }
+        final deepFile = File('${current.path}/deep.dat')
+          ..writeAsStringSync('deep');
+
+        final deleted = clearTemporaryDirectoryWithinRoot(pickerDir.path);
+
+        expect(deleted, 25);
+        expect(deepFile.existsSync(), isFalse);
+        expect(pickerDir.existsSync(), isTrue);
+        expect(pickerDir.listSync(), isEmpty);
+      });
+
+      test('clears POSIX filenames containing literal backslashes', () {
+        if (Platform.isWindows) {
+          markTestSkipped(
+              'Windows filenames cannot contain a literal backslash.');
+          return;
+        }
+        final weirdFile = File('${pickerDir.path}/a\\b.txt')
+          ..writeAsStringSync('weird');
+        final nestedDir = Directory('${pickerDir.path}/nested')..createSync();
+        final nestedWeird = File('${nestedDir.path}/c\\d.txt')
+          ..writeAsStringSync('nested');
+
+        expect(
+          deleteTemporaryFileWithinRoot(
+            pickerDir.path,
+            weirdFile.path,
+            pruneEmptyParentWithinRoot: pickerDir.path,
+          ),
+          isTrue,
+        );
+        expect(weirdFile.existsSync(), isFalse);
+
+        final deleted = clearTemporaryDirectoryWithinRoot(pickerDir.path);
+        expect(deleted, greaterThanOrEqualTo(2));
+        expect(nestedWeird.existsSync(), isFalse);
+        expect(nestedDir.existsSync(), isFalse);
+      });
+
+      test('prunes multiple empty parent directories up to the prune root', () {
+        final nested = Directory('${pickerDir.path}/a/b/c')
+          ..createSync(recursive: true);
+        final nestedFile = File('${nested.path}/temp.bin')
+          ..writeAsStringSync('temp');
+
+        expect(
+          deleteTemporaryFileWithinRoot(
+            pickerDir.path,
+            nestedFile.path,
+            pruneEmptyParentWithinRoot: pickerDir.path,
+          ),
+          isTrue,
+        );
+        expect(nestedFile.existsSync(), isFalse);
+        expect(Directory('${pickerDir.path}/a').existsSync(), isFalse);
+        expect(pickerDir.existsSync(), isTrue);
+      });
+
+      test('rejects filesystem and drive roots for delete and prune boundaries',
+          () {
+        final directFile = File('${pickerDir.path}/victim.txt')
+          ..writeAsStringSync('victim');
+        expect(deleteTemporaryFileWithinRoot('/', directFile.path), isFalse);
+        expect(deleteTemporaryFileWithinRoot('C:/', directFile.path), isFalse);
+        expect(directFile.existsSync(), isTrue);
+
+        final nested = Directory('${pickerDir.path}/prune/a')
+          ..createSync(recursive: true);
+        final nestedFile = File('${nested.path}/keep-parent.txt')
+          ..writeAsStringSync('temp');
+        expect(
+          deleteTemporaryFileWithinRoot(
+            pickerDir.path,
+            nestedFile.path,
+            pruneEmptyParentWithinRoot: '/',
+          ),
+          isTrue,
+        );
+        expect(nestedFile.existsSync(), isFalse);
+        expect(nested.existsSync(), isTrue);
+      });
+    });
   });
 }
 

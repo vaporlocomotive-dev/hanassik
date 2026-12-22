@@ -5,7 +5,6 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'attachment_guard.dart';
 
 const int _maxSymlinkExpansions = 40;
-const int _maxCleanupDepth = 16;
 
 @visibleForTesting
 class AttachmentFsOps {
@@ -54,8 +53,38 @@ AttachmentFsOps get _fsOps => fsOpsOverride ?? _defaultFsOps;
 
 bool get fsIsCaseSensitiveFileSystem => !Platform.isWindows;
 
+bool get fsBackslashIsSeparator => Platform.isWindows;
+
 final RegExp _windowsDrivePrefix = RegExp(r'^[A-Za-z]:/');
 final RegExp _windowsDriveOnlyPrefix = RegExp(r'^[A-Za-z]:');
+
+bool _usesBackslashSeparators(String path) {
+  return Platform.isWindows ||
+      _windowsDriveOnlyPrefix.hasMatch(path) ||
+      path.startsWith(r'\\');
+}
+
+String _normalizeResolvedPath(String rawPath) {
+  return normalizeCanonicalPath(
+    rawPath,
+    backslashIsSeparator: _usesBackslashSeparators(rawPath),
+  );
+}
+
+bool _isFsPathWithin(
+  String rootPath,
+  String targetPath, {
+  bool allowEqual = false,
+}) {
+  return isPathWithinDirectory(
+    rootPath,
+    targetPath,
+    allowEqual: allowEqual,
+    caseSensitive: fsIsCaseSensitiveFileSystem,
+    backslashIsSeparator: _usesBackslashSeparators(rootPath) ||
+        _usesBackslashSeparators(targetPath),
+  );
+}
 
 class _LinkBudget {
   _LinkBudget(this.remaining);
@@ -68,7 +97,9 @@ class _LinkBudget {
     return null;
   }
 
-  final forwardSlashes = rawPath.replaceAll('\\', '/');
+  final forwardSlashes = _usesBackslashSeparators(rawPath)
+      ? rawPath.replaceAll('\\', '/')
+      : rawPath;
   if (_windowsDrivePrefix.hasMatch(forwardSlashes)) {
     return (
       rootPrefix: '${forwardSlashes[0].toUpperCase()}:/',
@@ -98,12 +129,16 @@ String _resolveCanonicalPath(String rawPath, _LinkBudget budget) {
   }
 
   var current = parsed.rootPrefix;
+  var sawUnverifiedSegment = false;
 
   for (final segment in parsed.remainder.split('/')) {
     if (segment.isEmpty || segment == '.') {
       continue;
     }
     if (segment == '..') {
+      if (sawUnverifiedSegment) {
+        return '';
+      }
       current = _parentPath(current) ?? current;
       continue;
     }
@@ -111,6 +146,7 @@ String _resolveCanonicalPath(String rawPath, _LinkBudget budget) {
     final candidate = _joinPath(current, segment);
     final type = _fsOps.entityTypeSync(candidate, followLinks: false);
     if (type == FileSystemEntityType.notFound) {
+      sawUnverifiedSegment = true;
       current = candidate;
       continue;
     }
@@ -122,10 +158,11 @@ String _resolveCanonicalPath(String rawPath, _LinkBudget budget) {
       budget.remaining--;
 
       final resolvedLink = _resolveLink(candidate, current, budget);
-      if (resolvedLink.isEmpty) {
+      if (resolvedLink.path.isEmpty) {
         return '';
       }
-      current = resolvedLink;
+      current = resolvedLink.path;
+      sawUnverifiedSegment = !resolvedLink.verified;
       continue;
     }
 
@@ -134,19 +171,23 @@ String _resolveCanonicalPath(String rawPath, _LinkBudget budget) {
       return '';
     }
     current = resolvedEntity;
+    sawUnverifiedSegment = false;
   }
 
-  return normalizeCanonicalPath(current);
+  return _normalizeResolvedPath(current);
 }
 
-String _resolveLink(
+({String path, bool verified}) _resolveLink(
   String candidate,
   String parentDir,
   _LinkBudget budget,
 ) {
   try {
-    return normalizeCanonicalPath(
-      _fsOps.resolveSymbolicLinksSync(candidate, FileSystemEntityType.link),
+    return (
+      path: _normalizeResolvedPath(
+        _fsOps.resolveSymbolicLinksSync(candidate, FileSystemEntityType.link),
+      ),
+      verified: true,
     );
   } on FileSystemException {
     // Dangling link or unreadable target; fall back to Link.targetSync().
@@ -155,25 +196,31 @@ String _resolveLink(
   try {
     final linkTarget = _fsOps.linkTargetSync(candidate);
     if (linkTarget.isEmpty || linkTarget.contains('\u0000')) {
-      return '';
+      return (path: '', verified: false);
     }
     if (_parseAbsolutePath(linkTarget) != null) {
-      return _resolveCanonicalPath(linkTarget, budget);
+      return (
+        path: _resolveCanonicalPath(linkTarget, budget),
+        verified: false,
+      );
     }
     final forwardTarget = linkTarget.replaceAll('\\', '/');
     if (forwardTarget.startsWith('/') ||
         _windowsDriveOnlyPrefix.hasMatch(forwardTarget)) {
-      return '';
+      return (path: '', verified: false);
     }
-    return _resolveCanonicalPath(_joinPath(parentDir, linkTarget), budget);
+    return (
+      path: _resolveCanonicalPath(_joinPath(parentDir, linkTarget), budget),
+      verified: false,
+    );
   } on FileSystemException {
-    return '';
+    return (path: '', verified: false);
   }
 }
 
 String _resolveNonLinkEntity(String candidate, FileSystemEntityType type) {
   try {
-    return normalizeCanonicalPath(
+    return _normalizeResolvedPath(
       _fsOps.resolveSymbolicLinksSync(candidate, type),
     );
   } on FileSystemException {
@@ -203,7 +250,7 @@ bool fsDeleteFileIfWithinDirectory(
   }
 
   final canonicalRoot = fsResolveCanonicalFileSystemPath(trimmedRoot);
-  if (canonicalRoot.isEmpty) {
+  if (canonicalRoot.isEmpty || _parentPath(canonicalRoot) == null) {
     return false;
   }
 
@@ -214,11 +261,7 @@ bool fsDeleteFileIfWithinDirectory(
 
   final canonicalTarget = fsResolveCanonicalFileSystemPath(targetPath);
   if (canonicalTarget.isEmpty ||
-      !isPathWithinDirectory(
-        canonicalRoot,
-        canonicalTarget,
-        caseSensitive: fsIsCaseSensitiveFileSystem,
-      )) {
+      !_isFsPathWithin(canonicalRoot, canonicalTarget)) {
     return false;
   }
 
@@ -264,69 +307,70 @@ int fsClearDirectoryContentsWithinRoot(String rootPath) {
     return 0;
   }
 
-  return _deleteChildrenWithinRoot(canonicalRoot, canonicalRoot, rootDir, 0);
+  return _deleteChildrenWithinRoot(canonicalRoot, rootDir);
 }
 
-int _deleteChildrenWithinRoot(
-  String canonicalRoot,
-  String canonicalCurrent,
-  Directory currentDir,
-  int depth,
-) {
-  if (depth >= _maxCleanupDepth) {
-    return 0;
-  }
-
-  List<FileSystemEntity> entries;
-  try {
-    entries = currentDir.listSync(followLinks: false);
-  } on FileSystemException {
-    return 0;
-  }
-
+int _deleteChildrenWithinRoot(String canonicalRoot, Directory rootDir) {
   var deleted = 0;
-  for (final entry in entries) {
-    final type = _fsOps.entityTypeSync(entry.path, followLinks: false);
-    if (type == FileSystemEntityType.link) {
+  final pending = <({String canonical, Directory dir})>[
+    (canonical: canonicalRoot, dir: rootDir),
+  ];
+  final directoriesToRemove = <({String canonical, Directory dir})>[];
+
+  while (pending.isNotEmpty) {
+    final frame = pending.removeLast();
+    if (frame.canonical != canonicalRoot) {
+      directoriesToRemove.add(frame);
+    }
+
+    List<FileSystemEntity> entries;
+    try {
+      entries = frame.dir.listSync(followLinks: false);
+    } on FileSystemException {
       continue;
     }
 
-    final entryName = _basename(entry.path.replaceAll('\\', '/'));
-    if (entryName.isEmpty || entryName == '.' || entryName == '..') {
-      continue;
-    }
-    final expectedCanonical = _joinPath(canonicalCurrent, entryName);
-    final canonicalEntry = fsResolveCanonicalFileSystemPath(entry.path);
-    if (canonicalEntry != expectedCanonical ||
-        !isPathWithinDirectory(
-          canonicalRoot,
-          canonicalEntry,
-          caseSensitive: fsIsCaseSensitiveFileSystem,
-        )) {
-      continue;
-    }
+    for (final entry in entries) {
+      final type = _fsOps.entityTypeSync(entry.path, followLinks: false);
+      if (type == FileSystemEntityType.link ||
+          type == FileSystemEntityType.notFound) {
+        continue;
+      }
 
-    if (type == FileSystemEntityType.directory) {
-      final dir = Directory(canonicalEntry);
-      deleted += _deleteChildrenWithinRoot(
-        canonicalRoot,
-        canonicalEntry,
-        dir,
-        depth + 1,
-      );
-      try {
-        dir.deleteSync();
-        deleted++;
-      } on FileSystemException {
-        // Ignore entries that could not be removed.
+      final entryName = _entryBasename(entry.path);
+      if (entryName.isEmpty || entryName == '.' || entryName == '..') {
+        continue;
       }
-    } else if (type == FileSystemEntityType.file) {
-      try {
-        File(canonicalEntry).deleteSync();
-        deleted++;
-      } on FileSystemException {
-        // Ignore entries that could not be removed.
+      final expectedCanonical = _joinPath(frame.canonical, entryName);
+      final canonicalEntry = fsResolveCanonicalFileSystemPath(entry.path);
+      if (canonicalEntry != expectedCanonical ||
+          !_isFsPathWithin(canonicalRoot, canonicalEntry)) {
+        continue;
       }
+
+      if (type == FileSystemEntityType.directory) {
+        pending
+            .add((canonical: canonicalEntry, dir: Directory(canonicalEntry)));
+      } else if (type == FileSystemEntityType.file) {
+        try {
+          File(canonicalEntry).deleteSync();
+          deleted++;
+        } on FileSystemException {
+          // Ignore entries that could not be removed.
+        }
+      }
+    }
+  }
+
+  for (final frame in directoriesToRemove.reversed) {
+    try {
+      final directory = Directory(frame.canonical);
+      if (directory.existsSync()) {
+        directory.deleteSync();
+        deleted++;
+      }
+    } on FileSystemException {
+      // Ignore entries that could not be removed.
     }
   }
   return deleted;
@@ -347,37 +391,35 @@ void _pruneEmptyParent(String canonicalTarget, String pruneRootPath) {
   }
 
   final canonicalPruneRoot = fsResolveCanonicalFileSystemPath(trimmedPruneRoot);
-  if (canonicalPruneRoot.isEmpty) {
+  if (canonicalPruneRoot.isEmpty || _parentPath(canonicalPruneRoot) == null) {
     return;
   }
 
-  final parentPath = _parentPath(canonicalTarget);
-  if (parentPath == null) {
-    return;
-  }
-
-  if (_fsOps.entityTypeSync(parentPath, followLinks: false) !=
-      FileSystemEntityType.directory) {
-    return;
-  }
-
-  final canonicalParent = fsResolveCanonicalFileSystemPath(parentPath);
-  if (!isPathWithinDirectory(
-    canonicalPruneRoot,
-    canonicalParent,
-    caseSensitive: fsIsCaseSensitiveFileSystem,
-  )) {
-    return;
-  }
-
-  try {
-    final parentDir = Directory(canonicalParent);
-    if (parentDir.existsSync() &&
-        parentDir.listSync(followLinks: false).isEmpty) {
-      parentDir.deleteSync();
+  var parentPath = _parentPath(canonicalTarget);
+  while (parentPath != null) {
+    if (_fsOps.entityTypeSync(parentPath, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return;
     }
-  } on FileSystemException {
-    // Ignore non-empty or already removed parent directories.
+
+    final canonicalParent = fsResolveCanonicalFileSystemPath(parentPath);
+    if (canonicalParent.isEmpty ||
+        !_isFsPathWithin(canonicalPruneRoot, canonicalParent)) {
+      return;
+    }
+
+    try {
+      final parentDir = Directory(canonicalParent);
+      if (!parentDir.existsSync() ||
+          parentDir.listSync(followLinks: false).isNotEmpty) {
+        return;
+      }
+      parentDir.deleteSync();
+    } on FileSystemException {
+      // Ignore non-empty or already removed parent directories.
+      return;
+    }
+    parentPath = _parentPath(canonicalParent);
   }
 }
 
@@ -393,12 +435,19 @@ String _stripTrailingSlashes(String rawPath) {
   if (parsed == null) {
     return '';
   }
+  final treatBackslash = _usesBackslashSeparators(rawPath);
   var result = rawPath;
   while (result.length > parsed.rootPrefix.length &&
-      (result.endsWith('/') || result.endsWith('\\'))) {
+      (result.endsWith('/') || (treatBackslash && result.endsWith('\\')))) {
     result = result.substring(0, result.length - 1);
   }
   return result;
+}
+
+String _entryBasename(String path) {
+  final normalized =
+      _usesBackslashSeparators(path) ? path.replaceAll('\\', '/') : path;
+  return _basename(normalized);
 }
 
 String? _parentPath(String normalizedPath) {

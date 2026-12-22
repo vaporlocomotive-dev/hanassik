@@ -313,22 +313,30 @@ class HanassikStore extends ChangeNotifier {
     final recoveredRunData = store._loadRuns(
       reservedBytes: operationsOnDiskBytes + templatesOnDiskBytes,
     );
-    final recoveredLinks = store._repairWorkLinks();
-    final recoveredRuns = recoveredRunData || recoveredLinks;
+    final repairedLinks = store._repairWorkLinks();
+    final recoveredRuns = recoveredRunData || repairedLinks.runs;
+    final finalRecoveredOperations =
+        recoveredOperations || repairedLinks.operations;
+    final finalOperationsEncoded = finalRecoveredOperations
+        ? jsonEncode(store._operations.toJson())
+        : null;
+    final finalOperationsOnDiskBytes = finalRecoveredOperations
+        ? utf8ByteLength(finalOperationsEncoded!)
+        : operationsRawBytes;
 
-    store.recoveredFromStorage = recoveredOperations ||
+    store.recoveredFromStorage = finalRecoveredOperations ||
         recoveredTemplates ||
         recoveredRuns ||
         recoveredSeededFlag;
 
     final pendingWrites = <_PendingRecoveryWrite>[];
-    if (recoveredOperations && operationsEncoded != null) {
+    if (finalRecoveredOperations && finalOperationsEncoded != null) {
       pendingWrites.add(
         _PendingRecoveryWrite(
-          delta: operationsOnDiskBytes - operationsRawBytes,
+          delta: finalOperationsOnDiskBytes - operationsRawBytes,
           write: () => store._saveOperationsEncoded(
             store._operations,
-            operationsEncoded,
+            finalOperationsEncoded,
             allowShrinkOverBudget: true,
           ),
         ),
@@ -383,8 +391,8 @@ class HanassikStore extends ChangeNotifier {
   AssetRecord? assetById(String? id) =>
       _operations.assets.where((asset) => asset.id == id).firstOrNull;
 
-  bool _repairWorkLinks() {
-    var recovered = false;
+  ({bool runs, bool operations}) _repairWorkLinks() {
+    var recoveredRuns = false;
     for (var index = 0; index < runs.length; index++) {
       final run = runs[index];
       final clearStaff = run.staffId != null && staffById(run.staffId) == null;
@@ -394,10 +402,29 @@ class HanassikStore extends ChangeNotifier {
           clearStaffLink: clearStaff,
           clearAssetLink: clearAsset,
         );
-        recovered = true;
+        recoveredRuns = true;
       }
     }
-    return recovered;
+
+    var recoveredOperations = false;
+    final runsById = {for (final run in runs) run.id: run};
+    final repairedEvents = <AssetEvent>[];
+    for (final event in _operations.events) {
+      final runId = event.runId;
+      if (runId != null) {
+        final run = runsById[runId];
+        if (run == null || run.assetId != event.assetId) {
+          repairedEvents.add(event.copyWith(clearRunId: true));
+          recoveredOperations = true;
+          continue;
+        }
+      }
+      repairedEvents.add(event);
+    }
+    if (recoveredOperations) {
+      _operations = _operations.copyWith(events: repairedEvents);
+    }
+    return (runs: recoveredRuns, operations: recoveredOperations);
   }
 
   Future<int> addHelpdeskTemplates() => _mutate(() async {
@@ -483,6 +510,8 @@ class HanassikStore extends ChangeNotifier {
             _mergeOperationsFromBackup(incomingOperations.value);
         final importedStaff = nextOperations.staff.length - staff.length;
         final importedAssets = nextOperations.assets.length - assets.length;
+        final importedEvents =
+            nextOperations.events.length - assetEvents.length;
         final staffIds =
             nextOperations.staff.map((person) => person.id).toSet();
         final assetIds = nextOperations.assets.map((asset) => asset.id).toSet();
@@ -527,6 +556,7 @@ class HanassikStore extends ChangeNotifier {
             raw,
             seenRuns,
             maxTotalAttachmentEncodedBytes,
+            allowLegacyHeicDowngrade: true,
           );
           if (item == null || item.recovered) throw invalid;
           if ((item.value.staffId != null &&
@@ -540,6 +570,13 @@ class HanassikStore extends ChangeNotifier {
           }
         }
         final nextRuns = [...incomingRuns, ...runs];
+        final runAssetIds = {for (final run in nextRuns) run.id: run.assetId};
+        for (final event in nextOperations.events) {
+          final runId = event.runId;
+          if (runId != null && runAssetIds[runId] != event.assetId) {
+            throw invalid;
+          }
+        }
         _checkBackupCapacity(nextTemplates.length, nextRuns.length);
         if (incomingRuns.any((run) => run.attachments.isNotEmpty)) {
           var incomingEncodedBytes = 0;
@@ -558,7 +595,8 @@ class HanassikStore extends ChangeNotifier {
         String? operationsJson;
         String? templatesJson;
         String? runsJson;
-        final hasOperationsChanges = importedStaff > 0 || importedAssets > 0;
+        final hasOperationsChanges =
+            importedStaff > 0 || importedAssets > 0 || importedEvents > 0;
         final hasTemplateChanges = importedTemplates > 0;
         final hasRunChanges = incomingRuns.isNotEmpty;
         if (hasOperationsChanges || hasTemplateChanges || hasRunChanges) {
@@ -1650,8 +1688,9 @@ class HanassikStore extends ChangeNotifier {
   static _StorageItem<WorkRun>? _runFromStorage(
     Object? item,
     Set<String> seenIds,
-    int remainingEncodedBytes,
-  ) {
+    int remainingEncodedBytes, {
+    bool allowLegacyHeicDowngrade = false,
+  }) {
     final json = _asStringKeyedMap(item);
     if (json == null) {
       return null;
@@ -1781,16 +1820,20 @@ class HanassikStore extends ChangeNotifier {
     if (!isDone && resolvedEndedAt != null) {
       resolvedEndedAt = null;
       recovered = true;
-    } else if (isDone &&
-        resolvedEndedAt != null &&
-        resolvedEndedAt.isBefore(startedAt.value)) {
-      resolvedEndedAt = startedAt.value;
-      recovered = true;
+    } else if (isDone) {
+      if (resolvedEndedAt == null) {
+        resolvedEndedAt = startedAt.value;
+        recovered = true;
+      } else if (resolvedEndedAt.isBefore(startedAt.value)) {
+        resolvedEndedAt = startedAt.value;
+        recovered = true;
+      }
     }
 
     final attachments = _normalizeAttachments(
       json['attachments'],
       remainingEncodedBytes,
+      allowLegacyHeicDowngrade: allowLegacyHeicDowngrade,
     );
     recovered = recovered || attachments.recovered;
 
@@ -1980,8 +2023,9 @@ class HanassikStore extends ChangeNotifier {
 
   static _StorageList<WorkAttachment> _normalizeAttachments(
     Object? raw,
-    int remainingEncodedBytes,
-  ) {
+    int remainingEncodedBytes, {
+    bool allowLegacyHeicDowngrade = false,
+  }) {
     if (raw == null) {
       return const _StorageList(<WorkAttachment>[], false);
     }
@@ -2031,6 +2075,7 @@ class HanassikStore extends ChangeNotifier {
         rawMimeType: json['mimeType'],
         seenIds: seenIds,
         remainingImagePixels: maxImagePixelsPerRun - totalImagePixels,
+        allowLegacyHeicDowngrade: allowLegacyHeicDowngrade,
       );
       if (attachment == null) {
         recovered = true;
@@ -3049,6 +3094,7 @@ class HanassikStore extends ChangeNotifier {
     required Object? rawMimeType,
     required Set<String> seenIds,
     required int remainingImagePixels,
+    bool allowLegacyHeicDowngrade = false,
   }) {
     if (rawName is! String || rawDataBase64 is! String) {
       return null;
@@ -3106,7 +3152,9 @@ class HanassikStore extends ChangeNotifier {
         imagePixels = inspection.totalPixels;
       } else if (mimeType == 'image/heic' && _isIsoBmffHeic(bytes)) {
         mimeType = null;
-        recovered = true;
+        if (!allowLegacyHeicDowngrade) {
+          recovered = true;
+        }
       } else {
         return null;
       }
