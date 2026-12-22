@@ -18,7 +18,8 @@ class TroubleshootingSection extends StatefulWidget {
   State<TroubleshootingSection> createState() => _TroubleshootingSectionState();
 }
 
-class _TroubleshootingSectionState extends State<TroubleshootingSection> {
+class _TroubleshootingSectionState extends State<TroubleshootingSection>
+    with AutomaticKeepAliveClientMixin<TroubleshootingSection> {
   final _textController = TextEditingController();
   TroubleshootingStage _stage = TroubleshootingStage.symptom;
   bool _editing = false;
@@ -27,12 +28,26 @@ class _TroubleshootingSectionState extends State<TroubleshootingSection> {
   String? _error;
 
   @override
+  bool get wantKeepAlive {
+    final canAdd = widget.run.troubleshooting.length <
+        HanassikStore.maxTroubleshootingEntries;
+    return (_editing && canAdd) ||
+        _saving ||
+        _error != null ||
+        _textController.text.isNotEmpty;
+  }
+
+  @override
   void didUpdateWidget(TroubleshootingSection oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.run.id != widget.run.id) {
       _saveGeneration++;
       _saving = false;
       _closeEditor();
+      updateKeepAlive();
+    } else if (oldWidget.run.troubleshooting.length !=
+        widget.run.troubleshooting.length) {
+      updateKeepAlive();
     }
   }
 
@@ -44,6 +59,7 @@ class _TroubleshootingSectionState extends State<TroubleshootingSection> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final entries = widget.run.troubleshooting;
     final canAdd = entries.length < HanassikStore.maxTroubleshootingEntries;
     final textStyle = CupertinoTheme.of(context).textTheme.textStyle;
@@ -71,7 +87,10 @@ class _TroubleshootingSectionState extends State<TroubleshootingSection> {
                 key: const ValueKey('troubleshooting_add'),
                 minimumSize: const Size.square(48),
                 padding: const EdgeInsets.symmetric(horizontal: 8),
-                onPressed: () => setState(() => _editing = true),
+                onPressed: () {
+                  setState(() => _editing = true);
+                  updateKeepAlive();
+                },
                 child: const Text('기록 추가'),
               ),
           ],
@@ -124,6 +143,7 @@ class _TroubleshootingSectionState extends State<TroubleshootingSection> {
             padding: const EdgeInsets.all(12),
             onChanged: (_) {
               if (_error != null) setState(() => _error = null);
+              updateKeepAlive();
             },
           ),
           if (_error case final message?)
@@ -148,7 +168,12 @@ class _TroubleshootingSectionState extends State<TroubleshootingSection> {
                 CupertinoButton(
                   minimumSize: const Size.square(48),
                   padding: const EdgeInsets.symmetric(horizontal: 12),
-                  onPressed: _saving ? null : () => setState(_closeEditor),
+                  onPressed: _saving
+                      ? null
+                      : () {
+                          setState(_closeEditor);
+                          updateKeepAlive();
+                        },
                   child: const Text('취소'),
                 ),
                 CupertinoButton.filled(
@@ -204,6 +229,7 @@ class _TroubleshootingSectionState extends State<TroubleshootingSection> {
     );
     if (normalized == null || normalized.isEmpty) {
       setState(() => _error = '장애 기록은 1~600자로 입력하세요.');
+      updateKeepAlive();
       return;
     }
 
@@ -213,6 +239,7 @@ class _TroubleshootingSectionState extends State<TroubleshootingSection> {
       _saving = true;
       _error = null;
     });
+    updateKeepAlive();
     String? errorMessage;
     try {
       await widget.onAdd(_stage, normalized);
@@ -235,6 +262,7 @@ class _TroubleshootingSectionState extends State<TroubleshootingSection> {
         _error = errorMessage;
       }
     });
+    updateKeepAlive();
   }
 
   void _closeEditor() {

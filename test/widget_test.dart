@@ -676,7 +676,12 @@ void main() {
 
       expect(failingPicker.clearTemporaryFilesCount, 1);
       expect(find.text('첨부파일을 선택하지 못했습니다.'), findsOneWidget);
-      await tester.tap(find.text('확인'));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(CupertinoAlertDialog),
+          matching: find.text('확인'),
+        ),
+      );
       await tester.pumpAndSettle();
 
       final cleanupFailurePicker = TestFilePicker(
@@ -1303,7 +1308,12 @@ void main() {
 
       expect(backupStreamOpened, isFalse);
       expect(find.text('지원되는 하나씩 백업 파일을 선택하세요.'), findsOneWidget);
-      await tester.tap(find.text('확인'));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(CupertinoAlertDialog),
+          matching: find.text('확인'),
+        ),
+      );
       await tester.pumpAndSettle();
     } finally {
       debugDefaultTargetPlatformOverride = null;
@@ -2440,7 +2450,12 @@ void main() {
       expect(store.runs.map((run) => run.id).toList(), [remainingRunId]);
       expect(store.runs.single.attachments, isEmpty);
       expect(find.text('첨부파일을 저장하지 못했습니다.'), findsOneWidget);
-      await tester.tap(find.text('확인'));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(CupertinoAlertDialog),
+          matching: find.text('확인'),
+        ),
+      );
       await tester.pumpAndSettle();
 
       FilePickerPlatform.instance = TestFilePicker(
@@ -2549,7 +2564,12 @@ void main() {
 
       expect(escapedStreamOpened, isFalse);
       expect(find.text('지원되는 하나씩 백업 파일을 선택하세요.'), findsOneWidget);
-      await tester.tap(find.text('확인'));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(CupertinoAlertDialog),
+          matching: find.text('확인'),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(escapedPicker.clearTemporaryFilesCount, 1);
       expect(nativeClearCount, 1);
@@ -2695,7 +2715,12 @@ void main() {
 
       expect(find.text('백업 파일을 저장하지 못했습니다.'), findsOneWidget);
       expect(find.textContaining('/data/user/0/secret'), findsNothing);
-      await tester.tap(find.text('확인'));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(CupertinoAlertDialog),
+          matching: find.text('확인'),
+        ),
+      );
       await tester.pumpAndSettle();
 
       // 2. Import: FormatException from FilePicker.pickFile is redacted.
@@ -2711,7 +2736,12 @@ void main() {
 
       expect(find.text('가져오기를 완료하지 못했습니다. 다시 시도하세요.'), findsOneWidget);
       expect(find.textContaining('/private/var/backup.json'), findsNothing);
-      await tester.tap(find.text('확인'));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(CupertinoAlertDialog),
+          matching: find.text('확인'),
+        ),
+      );
       await tester.pumpAndSettle();
 
       // 3. Import: FormatException from stream read is redacted.
@@ -2731,7 +2761,12 @@ void main() {
 
       expect(find.text('가져오기를 완료하지 못했습니다. 다시 시도하세요.'), findsOneWidget);
       expect(find.textContaining('content://secret/doc'), findsNothing);
-      await tester.tap(find.text('확인'));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(CupertinoAlertDialog),
+          matching: find.text('확인'),
+        ),
+      );
       await tester.pumpAndSettle();
     } finally {
       debugDefaultTargetPlatformOverride = null;
@@ -3340,6 +3375,208 @@ void main() {
     } finally {
       debugDefaultTargetPlatformOverride = null;
     }
+  });
+
+  testWidgets(
+      'shows activity indicator while saving attachment on Android, resets after error, and retries successfully',
+      (tester) async {
+    tester.view.physicalSize = const Size(1000, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final pdfBytes = Uint8List.fromList(utf8.encode('%PDF-1.4\n'));
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+    await store.startRun(
+      WorkTemplate(id: 't-save-retry', title: '저장 재시도 테스트', steps: ['확인']),
+    );
+    await store.addAttachments(store.runs.single.id, [
+      WorkAttachment(
+        id: 'att-save-retry',
+        name: 'report.pdf',
+        dataBase64: base64Encode(pdfBytes),
+        mimeType: 'application/pdf',
+      ),
+    ]);
+
+    final firstSaveCompleter = Completer<Uri?>();
+    final previous = FilePickerPlatform.instance;
+    late final TestFilePicker picker;
+    picker = TestFilePicker(
+      onSave: () {
+        if (picker.saveFileCallCount == 1) {
+          return firstSaveCompleter.future;
+        }
+        return Future.value(Uri.parse('content://downloads/report.pdf'));
+      },
+    );
+    FilePickerPlatform.instance = picker;
+    addTearDown(() => FilePickerPlatform.instance = previous);
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      await tester.pumpWidget(wrapHome(store));
+      await tester.pumpAndSettle();
+
+      final saveButton = find.bySemanticsLabel('첨부파일 report.pdf 저장');
+      await tester.tap(saveButton);
+      await tester.pump();
+
+      expect(
+        find.descendant(
+          of: saveButton,
+          matching: find.byType(CupertinoActivityIndicator),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: saveButton,
+          matching: find.byIcon(CupertinoIcons.arrow_down_to_line),
+        ),
+        findsNothing,
+      );
+
+      firstSaveCompleter.completeError(Exception('disk full'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('첨부파일을 저장하지 못했습니다.'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: saveButton,
+          matching: find.byType(CupertinoActivityIndicator),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: saveButton,
+          matching: find.byIcon(CupertinoIcons.arrow_down_to_line),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(CupertinoAlertDialog),
+          matching: find.text('확인'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(saveButton);
+      await tester.pumpAndSettle();
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+
+    expect(picker.saveFileCallCount, 2);
+    expect(find.text('첨부파일을 저장했습니다.'), findsOneWidget);
+  });
+
+  testWidgets(
+      'omits card boxShadow in dark CupertinoTheme even when platform brightness is light',
+      (tester) async {
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
+    addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+    await store.startRun(
+      WorkTemplate(id: 't-dark-shadow', title: '다크 그림자 테스트', steps: ['확인']),
+    );
+
+    await tester.pumpWidget(wrapHome(store, brightness: Brightness.dark));
+    await tester.pumpAndSettle();
+
+    final cardBoxes = tester
+        .widgetList<DecoratedBox>(
+      find.descendant(
+        of: find.byType(RunCard),
+        matching: find.byType(DecoratedBox),
+      ),
+    )
+        .where((box) {
+      final decoration = box.decoration;
+      return decoration is BoxDecoration &&
+          decoration.borderRadius == BorderRadius.circular(14);
+    }).toList();
+
+    expect(cardBoxes, isNotEmpty);
+    for (final box in cardBoxes) {
+      final decoration = box.decoration as BoxDecoration;
+      expect(decoration.boxShadow, isNull);
+    }
+  });
+
+  testWidgets(
+      'rejects 0-byte Android backup file as unsupported backup instead of size limit exceeded',
+      (tester) async {
+    final tempCache =
+        Directory.systemTemp.createTempSync('hanassik_backup_empty_');
+    final pickerDir = Directory('${tempCache.path}/file_picker/77')
+      ..createSync(recursive: true);
+    final emptyBackupFile = File('${pickerDir.path}/empty.json')..createSync();
+    addTearDown(() {
+      if (tempCache.existsSync()) {
+        tempCache.deleteSync(recursive: true);
+      }
+    });
+
+    var nativeClearCount = 0;
+    PickerCacheBridge.appCacheDirOverride = () async => tempCache.path;
+    PickerCacheBridge.pickerCacheDirOverride =
+        () async => '${tempCache.path}/file_picker';
+    PickerCacheBridge.clearPickerCacheOverride = () async {
+      nativeClearCount++;
+      clearTemporaryDirectoryWithinRoot('${tempCache.path}/file_picker');
+      return true;
+    };
+    addTearDown(() {
+      PickerCacheBridge.appCacheDirOverride = null;
+      PickerCacheBridge.pickerCacheDirOverride = null;
+      PickerCacheBridge.clearPickerCacheOverride = null;
+    });
+
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+
+    var streamOpened = false;
+    final previous = FilePickerPlatform.instance;
+    final picker = TestFilePicker(
+      fileToReturn: _FakePlatformFile(
+        name: 'empty.json',
+        path: emptyBackupFile.path,
+        syncLength: 0,
+        streamBuilder: () => Stream<Uint8List>.multi((controller) {
+          streamOpened = true;
+          controller.close();
+        }),
+      ),
+    );
+    FilePickerPlatform.instance = picker;
+    addTearDown(() => FilePickerPlatform.instance = previous);
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      await tester.pumpWidget(wrapHome(store));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.bySemanticsLabel('데이터 백업 및 복원'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('백업 파일에서 가져오기'));
+      await tester.pumpAndSettle();
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+
+    expect(streamOpened, isFalse);
+    expect(find.text('지원되는 하나씩 백업 파일을 선택하세요.'), findsOneWidget);
+    expect(find.text('백업 파일 용량 한도를 초과했습니다.'), findsNothing);
+    expect(picker.clearTemporaryFilesCount, 1);
+    expect(nativeClearCount, 1);
+    expect(emptyBackupFile.existsSync(), isFalse);
   });
 }
 

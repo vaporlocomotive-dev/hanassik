@@ -459,6 +459,13 @@ void main() {
     await _enterText(tester, _field('name'), '지연저장');
 
     final saveButton = find.widgetWithText(CupertinoButton, '저장');
+    final saveTextElement = tester.element(
+      find.descendant(of: saveButton, matching: find.text('저장')),
+    );
+    expect(
+      DefaultTextStyle.of(saveTextElement).style.color?.toARGB32(),
+      CupertinoTheme.of(saveTextElement).primaryContrastingColor.toARGB32(),
+    );
     await tester.ensureVisible(saveButton);
     await tester.tap(saveButton);
     await tester.pump();
@@ -481,6 +488,27 @@ void main() {
 
     // Tapping selector rows while save is pending must not open an action sheet
     // that would prevent the editor route from popping when save completes.
+    for (final label in const ['근무 형태 · 출근', '재직 상태 · 재직']) {
+      final row = find.ancestor(
+        of: find.text(label),
+        matching: find.byType(CupertinoListTile),
+      );
+      final chevron = find.descendant(
+        of: row,
+        matching: find.byType(CupertinoListTileChevron),
+      );
+      final opacity = find.descendant(
+        of: row,
+        matching: find.ancestor(
+          of: chevron,
+          matching: find.byType(Opacity),
+        ),
+      );
+      expect(chevron, findsOneWidget);
+      expect(opacity, findsOneWidget);
+      expect(tester.widget<Opacity>(opacity).opacity, 0.4);
+    }
+
     await tester.tap(find.text('근무 형태 · 출근'));
     await tester.pump();
     expect(find.byType(CupertinoActionSheet), findsNothing);
@@ -637,6 +665,114 @@ void main() {
 
     expect(tester.takeException(), isNull);
     expect(find.text('고배율 테스트 노트북'), findsOneWidget);
+  });
+
+  testWidgets(
+      'rejects BiDi/control-only mandatory input and surrogate-pair overflow without saving',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+
+    await tester.pumpWidget(CupertinoApp(
+      home: CupertinoPageScaffold(
+        child: SafeArea(
+          child: OperationsView(
+            store: store,
+            onStartWork: (_, {staffId, assetId}) {},
+            onShowWork: ({staffId, assetId}) {},
+          ),
+        ),
+      ),
+    ));
+
+    await _tap(tester, find.text('직원 등록'));
+
+    await _enterText(tester, _field('code'), '\u200E\u202E   ');
+    await _enterText(tester, _field('name'), '\u200E\u202E   ');
+    await _tap(tester, find.widgetWithText(CupertinoButton, '저장'));
+
+    expect(find.text('사번을(를) 입력해 주세요.'), findsOneWidget);
+    expect(find.text('이름을(를) 입력해 주세요.'), findsOneWidget);
+    expect(store.staff, isEmpty);
+
+    final overCode = '${'a' * (HanassikStore.maxStaffCodeLength - 1)}😀';
+    final overName = '${'a' * (HanassikStore.maxStaffNameLength - 1)}😀';
+    expect(overCode.length, HanassikStore.maxStaffCodeLength + 1);
+    expect(overName.length, HanassikStore.maxStaffNameLength + 1);
+
+    await _enterText(tester, _field('code'), overCode);
+    await _enterText(tester, _field('name'), overName);
+    await _tap(tester, find.widgetWithText(CupertinoButton, '저장'));
+
+    expect(
+      find.text('사번은(는) ${HanassikStore.maxStaffCodeLength}자 이내로 입력해 주세요.'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('이름은(는) ${HanassikStore.maxStaffNameLength}자 이내로 입력해 주세요.'),
+      findsOneWidget,
+    );
+    expect(store.staff, isEmpty);
+  });
+
+  testWidgets(
+      'renders empty OperationsView and staff/asset editors at 360x640 with 2x text scale without overflow',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues({});
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+
+    await tester.pumpWidget(CupertinoApp(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(
+          textScaler: const TextScaler.linear(2.0),
+        ),
+        child: child!,
+      ),
+      home: CupertinoPageScaffold(
+        child: SafeArea(
+          child: OperationsView(
+            store: store,
+            onStartWork: (_, {staffId, assetId}) {},
+            onShowWork: ({staffId, assetId}) {},
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('등록된 직원이 없습니다'), findsOneWidget);
+
+    await _tap(tester, find.text('직원 등록'));
+    expect(tester.takeException(), isNull);
+    expect(
+      find.widgetWithText(CupertinoNavigationBar, '직원 등록'),
+      findsOneWidget,
+    );
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    await _tap(tester, find.text('IT 자산'));
+    expect(tester.takeException(), isNull);
+    expect(find.text('등록된 자산이 없습니다'), findsOneWidget);
+
+    await _tap(tester, find.text('자산 등록'));
+    expect(tester.takeException(), isNull);
+    expect(
+      find.widgetWithText(CupertinoNavigationBar, '자산 등록'),
+      findsOneWidget,
+    );
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
   });
 }
 

@@ -473,8 +473,10 @@ class _HanassikHomeState extends State<HanassikHome> {
         }
       }
       final knownLength = file.lengthSync() ?? await file.length();
-      if (knownLength != null &&
-          (knownLength <= 0 || knownLength > HanassikStore.maxBackupBytes)) {
+      if (knownLength != null && knownLength <= 0) {
+        throw const _BackupUserException('지원되는 하나씩 백업 파일을 선택하세요.');
+      }
+      if (knownLength != null && knownLength > HanassikStore.maxBackupBytes) {
         throw const _BackupUserException('백업 파일 용량 한도를 초과했습니다.');
       }
       final bytes = await readBoundedStream(
@@ -2010,8 +2012,17 @@ class _AttachmentTileState extends State<AttachmentTile> {
                           color: _surfaceColor(context),
                           borderRadius: BorderRadius.circular(8),
                         ),
-                        child: const Icon(CupertinoIcons.arrow_down_to_line,
-                            size: 17),
+                        child: _isSaving
+                            ? CupertinoActivityIndicator(
+                                radius: 8,
+                                color: CupertinoColors.label.resolveFrom(
+                                  context,
+                                ),
+                              )
+                            : const Icon(
+                                CupertinoIcons.arrow_down_to_line,
+                                size: 17,
+                              ),
                       ),
                     ],
                   ),
@@ -3358,7 +3369,7 @@ class _CupertinoCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = MediaQuery.platformBrightnessOf(context) == Brightness.dark;
+    final isDark = CupertinoTheme.brightnessOf(context) == Brightness.dark;
 
     return DecoratedBox(
       decoration: BoxDecoration(
