@@ -1021,9 +1021,38 @@ void main() {
       );
     });
 
-    test('fails closed on parent traversal after unverified hidden symlink',
+    test('fails closed on parent traversal after notFound-hidden path segment',
         () {
       const hiddenLinkPath = '/data/user/0/hidden_link';
+      const hiddenAncestors = {'/data/user', '/data/user/0'};
+
+      fsOpsOverride = AttachmentFsOps(
+        entityTypeSync: (path, {required bool followLinks}) {
+          if (hiddenAncestors.contains(path) || path == hiddenLinkPath) {
+            return FileSystemEntityType.notFound;
+          }
+          return FileSystemEntityType.notFound;
+        },
+        resolveSymbolicLinksSync: (path, type) => path,
+        linkTargetSync: (path) =>
+            throw const FileSystemException('not accessible'),
+      );
+      addTearDown(() => fsOpsOverride = null);
+
+      const traversalPath =
+          '/data/user/0/hidden_link/../com.hanassik.hanassik/cache/file_picker/ok.txt';
+      expect(fsResolveCanonicalFileSystemPath(traversalPath), '');
+      expect(
+        isFilePathWithinDirectory(
+          '/data/user/0/com.hanassik.hanassik/cache/file_picker',
+          traversalPath,
+        ),
+        isFalse,
+      );
+    });
+
+    test('fails closed on parent traversal after unreadable link fallback', () {
+      const unreadableLinkPath = '/data/user/0/unreadable_link';
       const linkTarget = '/data/user/0/com.hanassik.hanassik/cache/file_picker';
       const hiddenAncestors = {'/data/user', '/data/user/0'};
 
@@ -1032,19 +1061,19 @@ void main() {
           if (hiddenAncestors.contains(path)) {
             return FileSystemEntityType.notFound;
           }
-          if (path == hiddenLinkPath) {
+          if (path == unreadableLinkPath) {
             return FileSystemEntityType.link;
           }
           return FileSystemEntityType.notFound;
         },
         resolveSymbolicLinksSync: (path, type) {
-          if (path == hiddenLinkPath) {
+          if (path == unreadableLinkPath) {
             throw const FileSystemException('EACCES');
           }
           return path;
         },
         linkTargetSync: (path) {
-          if (path == hiddenLinkPath) {
+          if (path == unreadableLinkPath) {
             return linkTarget;
           }
           throw const FileSystemException('not a link');
@@ -1053,7 +1082,7 @@ void main() {
       addTearDown(() => fsOpsOverride = null);
 
       const traversalPath =
-          '/data/user/0/hidden_link/../com.hanassik.hanassik/cache/file_picker/ok.txt';
+          '/data/user/0/unreadable_link/../com.hanassik.hanassik/cache/file_picker/ok.txt';
       expect(fsResolveCanonicalFileSystemPath(traversalPath), '');
       expect(
         isFilePathWithinDirectory(
@@ -1150,7 +1179,6 @@ void main() {
       expect(fsResolveCanonicalFileSystemPath(directPath), directPath);
       expect(isFilePathWithinDirectory(pickerPath, directPath), isTrue);
     });
-
     group('cleanup hardening', () {
       late Directory tempBase;
       late Directory pickerDir;

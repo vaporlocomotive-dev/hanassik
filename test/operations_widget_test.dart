@@ -460,6 +460,13 @@ void main() {
     await _enterText(tester, _field('name'), '지연저장');
 
     final saveButton = find.widgetWithText(CupertinoButton, '저장');
+    final saveTextElement = tester.element(
+      find.descendant(of: saveButton, matching: find.text('저장')),
+    );
+    expect(
+      DefaultTextStyle.of(saveTextElement).style.color?.toARGB32(),
+      CupertinoTheme.of(saveTextElement).primaryContrastingColor.toARGB32(),
+    );
     await tester.ensureVisible(saveButton);
     await tester.tap(saveButton);
     await tester.pump();
@@ -493,10 +500,14 @@ void main() {
         of: row,
         matching: find.byType(CupertinoListTileChevron),
       );
-      final opacity = find.ancestor(
-        of: chevron,
-        matching: find.byType(Opacity),
+      final opacity = find.descendant(
+        of: row,
+        matching: find.ancestor(
+          of: chevron,
+          matching: find.byType(Opacity),
+        ),
       );
+      expect(chevron, findsOneWidget);
       expect(opacity, findsOneWidget);
       expect(tester.widget<Opacity>(opacity).opacity, 0.4);
 
@@ -743,6 +754,10 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(_field('code'), findsOneWidget);
     expect(_field('name'), findsOneWidget);
+    expect(
+      find.widgetWithText(CupertinoNavigationBar, '직원 등록'),
+      findsOneWidget,
+    );
 
     await tester.pageBack();
     await tester.pumpAndSettle();
@@ -756,6 +771,13 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(_field('tag'), findsOneWidget);
     expect(_field('name'), findsOneWidget);
+    expect(
+      find.widgetWithText(CupertinoNavigationBar, '자산 등록'),
+      findsOneWidget,
+    );
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(

@@ -164,6 +164,7 @@ void main() {
       matching: find.byKey(const ValueKey('troubleshooting_add')),
     );
     await tester.ensureVisible(addButton);
+    await tester.pumpAndSettle();
     await tester.tap(addButton);
     await tester.pumpAndSettle();
 
