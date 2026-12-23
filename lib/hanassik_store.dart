@@ -2428,7 +2428,9 @@ class HanassikStore extends ChangeNotifier {
     var cumulativeFramePixels = 0;
     var durationMs = 0;
     var hasActl = false;
+    var sawIdat = false;
     var sawStopChunk = false;
+    bool? exifSwaps;
     while (offset + 12 <= bytes.length && chunks < 512) {
       chunks++;
       final len = data.getUint32(offset, Endian.big);
@@ -2437,8 +2439,8 @@ class HanassikStore extends ChangeNotifier {
         return const ImageHeaderInspection.invalid(mime);
       }
       if (type == 0x6163544C) {
-        // acTL (APNG animation control)
-        if (hasActl || len != 8) {
+        // acTL (APNG animation control) must precede the first IDAT.
+        if (hasActl || sawIdat || len != 8) {
           return const ImageHeaderInspection.invalid(mime);
         }
         final numFrames = data.getUint32(offset + 8, Endian.big);
@@ -2481,18 +2483,30 @@ class HanassikStore extends ChangeNotifier {
         if (durationMs > maxImageDurationMs) {
           return const ImageHeaderInspection.invalid(mime);
         }
+      } else if (type == 0x65584966 && exifSwaps == null) {
+        // eXIf (PNG EXIF orientation)
+        final payloadStart = offset + 8;
+        final payloadEnd = payloadStart + len;
+        final tiffStart = _hasExifPrefix(bytes, payloadStart, payloadEnd)
+            ? payloadStart + 6
+            : payloadStart;
+        exifSwaps = _parseTiffExifSwapsDimensions(
+          bytes,
+          data,
+          tiffStart,
+          payloadEnd,
+        );
       } else if (type == 0x49454E44) {
         // IEND
         sawStopChunk = true;
         break;
-      } else if (type == 0x49444154 && !hasActl) {
-        // Per APNG spec, acTL must precede the first IDAT.
-        sawStopChunk = true;
-        break;
+      } else if (type == 0x49444154) {
+        // IDAT: continue scanning still PNGs so post-IDAT eXIf chunks are read.
+        sawIdat = true;
       }
       offset += 12 + len;
     }
-    if (!sawStopChunk) {
+    if (!sawStopChunk && !(sawIdat && !hasActl)) {
       return const ImageHeaderInspection.invalid(mime);
     }
 
@@ -2508,6 +2522,7 @@ class HanassikStore extends ChangeNotifier {
       frameCount: frameCount,
       durationMs: durationMs,
       totalPixels: totalPixels,
+      swapsDisplayDimensions: exifSwaps ?? false,
     );
   }
 
@@ -2519,6 +2534,7 @@ class HanassikStore extends ChangeNotifier {
     int? sofWidth;
     int? sofHeight;
     bool? exifSwaps;
+    var sawEndOfHeaders = false;
     while (offset < bytes.length && markers < 512) {
       if (bytes[offset] != 0xFF) {
         return const ImageHeaderInspection.invalid(mime);
@@ -2535,6 +2551,7 @@ class HanassikStore extends ChangeNotifier {
         return const ImageHeaderInspection.invalid(mime);
       }
       if (marker == 0xD9 || marker == 0xDA) {
+        sawEndOfHeaders = true;
         break;
       }
       if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8)) {
@@ -2578,7 +2595,7 @@ class HanassikStore extends ChangeNotifier {
       }
       offset += segLen;
     }
-    if (sofWidth == null || sofHeight == null) {
+    if (!sawEndOfHeaders || sofWidth == null || sofHeight == null) {
       return const ImageHeaderInspection.invalid(mime);
     }
     return ImageHeaderInspection.valid(
@@ -2738,11 +2755,19 @@ class HanassikStore extends ChangeNotifier {
       return const ImageHeaderInspection.invalid(mime);
     }
     final data = ByteData.sublistView(bytes);
+    final riffSize = data.getUint32(4, Endian.little);
+    if (riffSize != bytes.length - 8) {
+      return const ImageHeaderInspection.invalid(mime);
+    }
     final fourCc = data.getUint32(12, Endian.big);
     final chunkSize = data.getUint32(16, Endian.little);
+    final paddedChunkSize = chunkSize + (chunkSize.isOdd ? 1 : 0);
     if (fourCc == 0x56503820) {
       // VP8 (lossy)
       if (bytes.length < 30 ||
+          chunkSize < 10 ||
+          (chunkSize != bytes.length - 20 &&
+              paddedChunkSize != bytes.length - 20) ||
           bytes[23] != 0x9D ||
           bytes[24] != 0x01 ||
           bytes[25] != 0x2A) {
@@ -2761,7 +2786,11 @@ class HanassikStore extends ChangeNotifier {
     }
     if (fourCc == 0x5650384C) {
       // VP8L (lossless)
-      if (bytes.length < 25 || bytes[20] != 0x2F) {
+      if (bytes.length < 25 ||
+          chunkSize < 5 ||
+          (chunkSize != bytes.length - 20 &&
+              paddedChunkSize != bytes.length - 20) ||
+          bytes[20] != 0x2F) {
         return const ImageHeaderInspection.invalid(mime);
       }
       final bits = data.getUint32(21, Endian.little);

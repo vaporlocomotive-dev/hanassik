@@ -3815,6 +3815,42 @@ void main() {
     );
     expect(positioned.bottom, greaterThanOrEqualTo(keyboardHeight + 16));
   });
+
+  testWidgets(
+      'reports excluded-files message instead of save failure when all picked attachments are skipped',
+      (tester) async {
+    tester.view.physicalSize = const Size(1000, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues({});
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+    await store.startRun(
+      WorkTemplate(id: 't-skip-all', title: '전체 제외 테스트', steps: ['확인']),
+    );
+
+    final previous = FilePickerPlatform.instance;
+    FilePickerPlatform.instance = TestFilePicker(
+      filesToReturn: [
+        _FakePlatformFile(
+          name: 'oversized.bin',
+          syncLength: HanassikStore.maxAttachmentBytes + 1,
+          streamBuilder: () => Stream<Uint8List>.value(Uint8List(0)),
+        ),
+      ],
+    );
+    addTearDown(() => FilePickerPlatform.instance = previous);
+
+    await tester.pumpWidget(wrapHome(store));
+    await tester.pumpAndSettle();
+
+    await _tapVisible(tester, find.text('첨부'));
+    expect(find.text('첨부 가능한 파일이 없어 1개를 제외했습니다.'), findsOneWidget);
+    expect(find.text('첨부파일을 저장하지 못했습니다.'), findsNothing);
+    expect(store.runs.single.attachments, isEmpty);
+  });
 }
 
 Future<void> _enterRunField(

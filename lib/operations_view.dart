@@ -1128,10 +1128,11 @@ class _SearchField extends StatelessWidget {
 
 Widget _staffTile(BuildContext context, SupportStaff item, VoidCallback open) {
   final details = [
+    if (item.status == StaffStatus.departed) _staffStatusLabel(item.status),
     item.code,
     if (item.team.isNotEmpty) item.team,
     _locationLabel(item.location),
-    _staffStatusLabel(item.status),
+    if (item.status != StaffStatus.departed) _staffStatusLabel(item.status),
   ];
   return _tile(context, item.name, details.join(' · '), open);
 }
@@ -1145,10 +1146,10 @@ Widget _assetTile(
 }) {
   final assignee = store.staffById(item.assignedStaffId);
   final details = [
+    if (assignee?.status == StaffStatus.departed) '회수 필요',
     item.tag,
     _assetConditionLabel(item.condition),
     if (assignee != null) assignee.name,
-    if (assignee?.status == StaffStatus.departed) '회수 필요',
   ];
   return _tile(context, item.name, details.join(' · '), open, grouped: grouped);
 }

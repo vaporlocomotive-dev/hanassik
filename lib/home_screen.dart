@@ -340,10 +340,13 @@ class _HanassikHomeState extends State<HanassikHome> {
   }
 
   void _showWork({String? staffId, String? assetId}) {
+    final scopeChanged = _queueStaffId != staffId || _queueAssetId != assetId;
     setState(() {
       _queueStaffId = staffId;
       _queueAssetId = assetId;
-      _queueRevision++;
+      if (scopeChanged) {
+        _queueRevision++;
+      }
     });
     _selectTab(0);
   }
@@ -1220,6 +1223,12 @@ class _RunsViewState extends State<RunsView>
             errorMessage = '첨부파일을 선택하지 못했습니다.';
             return;
           }
+          if (attachments.isEmpty) {
+            if (skippedCount > 0) {
+              errorMessage = '첨부 가능한 파일이 없어 $skippedCount개를 제외했습니다.';
+            }
+            return;
+          }
           if (!context.mounted) {
             return;
           }
@@ -2010,11 +2019,13 @@ class _AttachmentTileState extends State<AttachmentTile> {
               ),
             ),
     );
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
+    final tileWidth = textScale > 1.3 ? 210.0 : 140.0;
     return Semantics(
       container: true,
       label: '첨부파일 ${attachment.name}',
       child: Container(
-        width: 140,
+        width: tileWidth,
         decoration: BoxDecoration(
           color: _surfaceColor(context),
           border: Border.all(color: _separatorColor(context), width: 0.5),

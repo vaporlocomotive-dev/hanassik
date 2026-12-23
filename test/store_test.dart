@@ -4327,6 +4327,107 @@ void main() {
     addTearDown(reloaded.dispose);
     expect(reloaded.recoveredFromStorage, isFalse);
   });
+
+  test(
+      'inspectImageBytes parses PNG post-IDAT eXIf orientation, WebP RIFF/chunk bounds, and JPEG marker cap',
+      () {
+    // 1. PNG with post-IDAT eXIf orientation 6 (90 deg rotation swaps display dimensions)
+    final tiffOrient6 = _buildTiffOrientation(6, endian: Endian.little);
+    Uint8List pngChunk(String type, List<int> payload) {
+      final header = ByteData(8)
+        ..setUint32(0, payload.length, Endian.big)
+        ..setUint32(
+          4,
+          (type.codeUnitAt(0) << 24) |
+              (type.codeUnitAt(1) << 16) |
+              (type.codeUnitAt(2) << 8) |
+              type.codeUnitAt(3),
+          Endian.big,
+        );
+      return Uint8List.fromList([
+        ...header.buffer.asUint8List(),
+        ...payload,
+        0,
+        0,
+        0,
+        0,
+      ]);
+    }
+
+    final ihdrData = ByteData(13)
+      ..setUint32(0, 640, Endian.big)
+      ..setUint32(4, 480, Endian.big)
+      ..setUint8(8, 8)
+      ..setUint8(9, 2);
+    final pngWithPostIdatExif = Uint8List.fromList([
+      0x89,
+      0x50,
+      0x4E,
+      0x47,
+      0x0D,
+      0x0A,
+      0x1A,
+      0x0A,
+      ...pngChunk('IHDR', ihdrData.buffer.asUint8List()),
+      ...pngChunk(
+          'IDAT', const [0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]),
+      ...pngChunk('eXIf', tiffOrient6),
+      ...pngChunk('IEND', const []),
+    ]);
+    final pngInfo = HanassikStore.inspectImageBytes(pngWithPostIdatExif);
+    expect(pngInfo.isValid, isTrue);
+    expect(pngInfo.mimeType, 'image/png');
+    expect(pngInfo.width, 640);
+    expect(pngInfo.height, 480);
+    expect(pngInfo.swapsDisplayDimensions, isTrue);
+    expect(pngInfo.displayWidth, 480);
+    expect(pngInfo.displayHeight, 640);
+
+    // 2. WebP with forged RIFF length or bad VP8L chunkSize must fail closed
+    final vp8lPayload = ByteData(5)
+      ..setUint8(0, 0x2F)
+      ..setUint32(1, 0, Endian.little);
+    final badRiffWebp = (BytesBuilder()
+          ..add(ascii.encode('RIFF'))
+          ..add((ByteData(4)..setUint32(0, 9999, Endian.little))
+              .buffer
+              .asUint8List())
+          ..add(ascii.encode('WEBP'))
+          ..add(ascii.encode('VP8L'))
+          ..add((ByteData(4)..setUint32(0, 5, Endian.little))
+              .buffer
+              .asUint8List())
+          ..add(vp8lPayload.buffer.asUint8List()))
+        .takeBytes();
+    expect(HanassikStore.inspectImageBytes(badRiffWebp).isValid, isFalse);
+
+    final badChunkWebp = (BytesBuilder()
+          ..add(ascii.encode('RIFF'))
+          ..add((ByteData(4)..setUint32(0, 17, Endian.little))
+              .buffer
+              .asUint8List())
+          ..add(ascii.encode('WEBP'))
+          ..add(ascii.encode('VP8L'))
+          ..add((ByteData(4)..setUint32(0, 999, Endian.little))
+              .buffer
+              .asUint8List())
+          ..add(vp8lPayload.buffer.asUint8List()))
+        .takeBytes();
+    expect(HanassikStore.inspectImageBytes(badChunkWebp).isValid, isFalse);
+
+    // 3. JPEG exceeding 512 markers before SOS/EOI must fail closed
+    final baseJpeg = _minimalJpeg(100, 100);
+    final paddedJpeg = BytesBuilder()
+      ..add(baseJpeg.sublist(0, baseJpeg.length - 2));
+    for (var i = 0; i < 515; i++) {
+      paddedJpeg.add(const [0xFF, 0xFE, 0x00, 0x02]); // empty COM marker
+    }
+    paddedJpeg.add(const [0xFF, 0xD9]);
+    expect(
+      HanassikStore.inspectImageBytes(paddedJpeg.takeBytes()).isValid,
+      isFalse,
+    );
+  });
 }
 
 class _SpySharedPreferences implements SharedPreferences {
