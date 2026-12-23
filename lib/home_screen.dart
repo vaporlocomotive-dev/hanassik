@@ -79,16 +79,29 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   late Future<HanassikStore> _storeFuture;
+  bool _isReloading = false;
 
   @override
   void initState() {
     super.initState();
-    _storeFuture = (widget.loadStore ?? HanassikStore.load)();
+    _storeFuture = _loadStore();
+  }
+
+  Future<HanassikStore> _loadStore() async {
+    _isReloading = true;
+    try {
+      return await (widget.loadStore ?? HanassikStore.load)();
+    } finally {
+      _isReloading = false;
+    }
   }
 
   void _reloadStore() {
+    if (_isReloading) {
+      return;
+    }
     setState(() {
-      _storeFuture = (widget.loadStore ?? HanassikStore.load)();
+      _storeFuture = _loadStore();
     });
   }
 
@@ -445,11 +458,13 @@ class _HanassikHomeState extends State<HanassikHome> {
         } on FormatException catch (error) {
           throw _BackupUserException(error.message);
         }
-        final savedUri = await FilePicker.saveFile(
-          fileName:
-              'hanassik-${DateTime.now().toIso8601String().split('T').first}.json',
-          bytes: bytes,
-          mimeType: 'application/json',
+        final savedUri = await _runSerializedPickerOperation(
+          () => FilePicker.saveFile(
+            fileName:
+                'hanassik-${DateTime.now().toIso8601String().split('T').first}.json',
+            bytes: bytes,
+            mimeType: 'application/json',
+          ),
         );
         if (savedUri != null && context.mounted) {
           _showNotice(context, '백업 파일을 저장했습니다.');
@@ -611,6 +626,9 @@ class _RunsViewState extends State<RunsView>
   final _resultsScroll = ScrollController(keepScrollOffset: false);
   _RunFilter _filter = _RunFilter.all;
   bool _isPickingAttachments = false;
+  bool _isDeletingCompleted = false;
+  final Set<String> _deletingRunIds = <String>{};
+  final Set<String> _togglingSteps = <String>{};
   final Set<String> _removingAttachmentIds = <String>{};
 
   HanassikStore get store => widget.store;
@@ -824,8 +842,7 @@ class _RunsViewState extends State<RunsView>
                         CupertinoButton(
                           padding: const EdgeInsets.symmetric(horizontal: 8),
                           minimumSize: const Size.square(48),
-                          onPressed: () =>
-                              _deleteCompletedRuns(context, completedCount),
+                          onPressed: () => _deleteCompletedRuns(completedCount),
                           child: const Text('완료 기록 정리'),
                         ),
                     ],
@@ -841,21 +858,21 @@ class _RunsViewState extends State<RunsView>
                   direction: DismissDirection.endToStart,
                   background: const _DeleteBackground(),
                   confirmDismiss: (_) async {
-                    await _deleteRun(context, run);
+                    await _deleteRun(run);
                     // The list removes the row only after the store saves.
                     return false;
                   },
                   child: RunCard(
                     run: run,
                     onToggle: (stepIndex, value) =>
-                        _toggleRunStep(context, run, stepIndex, value),
-                    onEditDetails: () => _editRunDetails(context, run),
-                    onDelete: () => _deleteRun(context, run),
+                        _toggleRunStep(run, stepIndex, value),
+                    onEditDetails: () => _editRunDetails(run),
+                    onDelete: () => _deleteRun(run),
                     onToggleWaiting:
-                        run.isDone ? null : () => _toggleWaiting(context, run),
-                    onAddAttachments: () => _addAttachments(context, run),
+                        run.isDone ? null : () => _toggleWaiting(run),
+                    onAddAttachments: () => _addAttachments(run),
                     onRemoveAttachment: (attachment) =>
-                        _removeAttachment(context, run, attachment),
+                        _removeAttachment(run, attachment),
                     onAddTroubleshooting: (stage, text) =>
                         store.addTroubleshootingEntry(run.id, stage, text),
                   ),
@@ -908,47 +925,54 @@ class _RunsViewState extends State<RunsView>
       });
   }
 
-  Future<void> _deleteRun(BuildContext context, WorkRun run) async {
-    final confirmed = await _confirmDelete(
-      context,
-      title: '진행 업무 삭제',
-      message: '"${run.title}" 업무와 첨부파일을 삭제할까요?',
-    );
-    if (!confirmed || !context.mounted) {
+  Future<void> _deleteRun(WorkRun run) async {
+    if (!_deletingRunIds.add(run.id)) {
       return;
     }
-
     try {
-      final deleted = await store.deleteRun(run.id);
-      if (deleted && context.mounted) {
-        _showNotice(context, '"${run.title}" 업무를 삭제했습니다.');
+      final confirmed = await _confirmDelete(
+        context,
+        title: '진행 업무 삭제',
+        message: '"${run.title}" 업무와 첨부파일을 삭제할까요?',
+      );
+      if (!confirmed || !mounted) {
+        return;
       }
-    } on Object {
-      if (context.mounted) {
-        _showError(context, '진행 업무를 삭제하지 못했습니다.');
+
+      try {
+        final deleted = await store.deleteRun(run.id);
+        if (deleted && mounted) {
+          _showNotice(context, '"${run.title}" 업무를 삭제했습니다.');
+        }
+      } on Object {
+        if (mounted) {
+          _showError(context, '진행 업무를 삭제하지 못했습니다.');
+        }
       }
+    } finally {
+      _deletingRunIds.remove(run.id);
     }
   }
 
-  Future<void> _toggleWaiting(BuildContext context, WorkRun run) async {
+  Future<void> _toggleWaiting(WorkRun run) async {
     try {
       final saved = await store.setRunWaiting(run.id, !run.isWaiting);
-      if (context.mounted && !saved) {
+      if (mounted && !saved) {
         _showError(context, '업무 상태를 변경하지 못했습니다.');
       }
     } on Object {
-      if (context.mounted) {
+      if (mounted) {
         _showError(context, '업무 상태를 변경하지 못했습니다.');
       }
     }
   }
 
-  Future<void> _editRunDetails(BuildContext context, WorkRun run) async {
+  Future<void> _editRunDetails(WorkRun run) async {
     final updatedRun = await _showCupertinoSheet<_RunDetailsResult>(
       context,
       EditRunDetailsSheet(store: store, run: run),
     );
-    if (updatedRun == null || !context.mounted) {
+    if (updatedRun == null || !mounted) {
       return;
     }
 
@@ -956,48 +980,58 @@ class _RunsViewState extends State<RunsView>
   }
 
   Future<void> _toggleRunStep(
-    BuildContext context,
     WorkRun run,
     int index,
     bool value,
   ) async {
+    final key = '${run.id}\u0000$index';
+    if (!_togglingSteps.add(key)) {
+      return;
+    }
     try {
       await store.toggleStep(run.id, index, value);
     } on Object {
-      if (context.mounted) {
+      if (mounted) {
         _showError(context, '체크 상태를 저장하지 못했습니다.');
       }
+    } finally {
+      _togglingSteps.remove(key);
     }
   }
 
-  Future<void> _deleteCompletedRuns(
-    BuildContext context,
-    int completedCount,
-  ) async {
-    final confirmed = await _confirmDelete(
-      context,
-      title: '완료된 업무 삭제',
-      message: '완료된 업무 $completedCount개와 첨부파일을 삭제할까요?',
-    );
-    if (!confirmed || !context.mounted) {
+  Future<void> _deleteCompletedRuns(int completedCount) async {
+    if (_isDeletingCompleted) {
       return;
     }
-
+    _isDeletingCompleted = true;
     try {
-      final deletedCount = await store.deleteCompletedRuns();
-      if (!context.mounted || deletedCount == 0) {
+      final confirmed = await _confirmDelete(
+        context,
+        title: '완료된 업무 삭제',
+        message: '완료된 업무 $completedCount개와 첨부파일을 삭제할까요?',
+      );
+      if (!confirmed || !mounted) {
         return;
       }
 
-      _showNotice(context, '완료된 업무 $deletedCount개를 삭제했습니다.');
-    } on Object {
-      if (context.mounted) {
-        _showError(context, '완료된 업무를 삭제하지 못했습니다.');
+      try {
+        final deletedCount = await store.deleteCompletedRuns();
+        if (!mounted || deletedCount == 0) {
+          return;
+        }
+
+        _showNotice(context, '완료된 업무 $deletedCount개를 삭제했습니다.');
+      } on Object {
+        if (mounted) {
+          _showError(context, '완료된 업무를 삭제하지 못했습니다.');
+        }
       }
+    } finally {
+      _isDeletingCompleted = false;
     }
   }
 
-  Future<void> _addAttachments(BuildContext context, WorkRun run) async {
+  Future<void> _addAttachments(WorkRun run) async {
     if (_isPickingAttachments) {
       return;
     }
@@ -1229,7 +1263,7 @@ class _RunsViewState extends State<RunsView>
             }
             return;
           }
-          if (!context.mounted) {
+          if (!mounted) {
             return;
           }
 
@@ -1239,7 +1273,7 @@ class _RunsViewState extends State<RunsView>
           } on Object {
             saved = false;
           }
-          if (!context.mounted) {
+          if (!mounted) {
             return;
           }
           if (!saved) {
@@ -1257,7 +1291,7 @@ class _RunsViewState extends State<RunsView>
           );
         }
       });
-      if (context.mounted) {
+      if (mounted) {
         if (errorMessage != null) {
           _showError(context, errorMessage!);
         } else if (noticeMessage != null) {
@@ -1265,7 +1299,7 @@ class _RunsViewState extends State<RunsView>
         }
       }
     } on Object {
-      if (context.mounted) {
+      if (mounted) {
         _showError(context, '첨부파일을 선택하지 못했습니다.');
       }
     } finally {
@@ -1274,7 +1308,6 @@ class _RunsViewState extends State<RunsView>
   }
 
   Future<void> _removeAttachment(
-    BuildContext context,
     WorkRun run,
     WorkAttachment attachment,
   ) async {
@@ -1285,11 +1318,11 @@ class _RunsViewState extends State<RunsView>
 
     try {
       final removed = await store.removeAttachment(run.id, attachment.id);
-      if (!removed && context.mounted) {
+      if (!removed && mounted) {
         _showError(context, '첨부파일을 삭제하지 못했습니다.');
       }
     } on Object {
-      if (context.mounted) {
+      if (mounted) {
         _showError(context, '첨부파일을 삭제하지 못했습니다.');
       }
     } finally {
@@ -1970,10 +2003,12 @@ class _AttachmentTileState extends State<AttachmentTile> {
             maxLength: HanassikStore.maxAttachmentNameLength,
           ) ??
           'attachment';
-      final savedUri = await FilePicker.saveFile(
-        fileName: safeName,
-        bytes: bytes,
-        mimeType: attachment.mimeType ?? 'application/octet-stream',
+      final savedUri = await _runSerializedPickerOperation(
+        () => FilePicker.saveFile(
+          fileName: safeName,
+          bytes: bytes,
+          mimeType: attachment.mimeType ?? 'application/octet-stream',
+        ),
       );
       if (savedUri != null && context.mounted) {
         _showNotice(context, '첨부파일을 저장했습니다.');
@@ -2497,9 +2532,7 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
       for (final asset in widget.store.assets)
         asset.id: '${asset.name} · ${asset.tag}',
     };
-    return AnimatedPadding(
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOut,
+    return Padding(
       padding: EdgeInsets.only(
         bottom: MediaQuery.viewInsetsOf(context).bottom,
       ),
@@ -2954,9 +2987,7 @@ class _AddTemplateSheetState extends State<AddTemplateSheet> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedPadding(
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOut,
+    return Padding(
       padding: EdgeInsets.only(
         bottom: MediaQuery.viewInsetsOf(context).bottom,
       ),
@@ -3028,8 +3059,14 @@ class _AddTemplateSheetState extends State<AddTemplateSheet> {
                     _stepControllers.insert(newIndex, item);
                   });
                 },
-                proxyDecorator: (child, index, animation) =>
-                    FadeTransition(opacity: animation, child: child),
+                proxyDecorator: (child, index, animation) => AnimatedBuilder(
+                  animation: animation,
+                  builder: (context, child) => Transform.scale(
+                    scale: 1.0 + 0.02 * animation.value,
+                    child: child,
+                  ),
+                  child: child,
+                ),
                 itemBuilder: (context, index) {
                   final controller = _stepControllers[index];
                   return Padding(
@@ -3308,12 +3345,19 @@ class _AddTemplateSheetState extends State<AddTemplateSheet> {
       return;
     }
 
-    final hasStep = _stepControllers.any(
-      (controller) => HanassikStore.sanitizeSingleLineText(
+    var hasStep = false;
+    for (final controller in _stepControllers) {
+      final sanitized = HanassikStore.trySanitizeText(
         controller.text,
         maxLength: HanassikStore.maxStepLength,
-      ).isNotEmpty,
-    );
+      );
+      if (sanitized == null) {
+        return;
+      }
+      if (sanitized.isNotEmpty) {
+        hasStep = true;
+      }
+    }
     if (!hasStep) {
       return;
     }

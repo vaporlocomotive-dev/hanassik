@@ -3851,6 +3851,40 @@ void main() {
     expect(find.text('첨부파일을 저장하지 못했습니다.'), findsNothing);
     expect(store.runs.single.attachments, isEmpty);
   });
+
+  testWidgets('LoadErrorState ignores duplicate same-frame retry taps',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    var loadCalls = 0;
+    final secondLoad = Completer<HanassikStore>();
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: HomeScreen(
+          loadStore: () {
+            loadCalls++;
+            if (loadCalls == 1) {
+              return Future<HanassikStore>.error(StateError('disk error'));
+            }
+            return secondLoad.future;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('다시 시도'), findsOneWidget);
+    await tester.tap(find.text('다시 시도'));
+    await tester.tap(find.text('다시 시도'));
+    await tester.pump();
+    expect(loadCalls, 2);
+
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+    secondLoad.complete(store);
+    await tester.pumpAndSettle();
+    expect(find.text('다시 시도'), findsNothing);
+  });
 }
 
 Future<void> _enterRunField(
