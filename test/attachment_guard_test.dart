@@ -1280,6 +1280,32 @@ void main() {
         expect(nestedFile.existsSync(), isFalse);
         expect(nested.existsSync(), isTrue);
       });
+
+      test('fails closed when entityTypeSync throws FileSystemException', () {
+        final targetFile = File('${pickerDir.path}/unreadable.txt')
+          ..writeAsStringSync('data');
+        fsOpsOverride = AttachmentFsOps(
+          entityTypeSync: (path, {required bool followLinks}) {
+            throw const FileSystemException('EACCES');
+          },
+          resolveSymbolicLinksSync: (path, type) => path,
+          linkTargetSync: (path) =>
+              throw const FileSystemException('not a link'),
+        );
+        addTearDown(() => fsOpsOverride = null);
+
+        expect(fsResolveCanonicalFileSystemPath(targetFile.path), '');
+        expect(
+          isFilePathWithinDirectory(pickerDir.path, targetFile.path),
+          isFalse,
+        );
+        expect(
+          deleteTemporaryFileWithinRoot(pickerDir.path, targetFile.path),
+          isFalse,
+        );
+        expect(clearTemporaryDirectoryWithinRoot(pickerDir.path), 0);
+        expect(targetFile.existsSync(), isTrue);
+      });
     });
   });
 }

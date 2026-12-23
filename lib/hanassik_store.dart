@@ -314,15 +314,46 @@ class HanassikStore extends ChangeNotifier {
       reservedBytes: operationsOnDiskBytes + templatesOnDiskBytes,
     );
     final repairedLinks = store._repairWorkLinks();
-    final recoveredRuns = recoveredRunData || repairedLinks.runs;
+    var recoveredRuns = recoveredRunData || repairedLinks.runs;
     final finalRecoveredOperations =
         recoveredOperations || repairedLinks.operations;
-    final finalOperationsEncoded = finalRecoveredOperations
+    var finalOperationsEncoded = finalRecoveredOperations
         ? jsonEncode(store._operations.toJson())
         : null;
-    final finalOperationsOnDiskBytes = finalRecoveredOperations
+    var finalOperationsOnDiskBytes = finalRecoveredOperations
         ? utf8ByteLength(finalOperationsEncoded!)
         : operationsRawBytes;
+    if (finalRecoveredOperations && finalOperationsEncoded != null) {
+      final runsOnDiskBytes = recoveredRuns
+          ? utf8ByteLength(_encodeRuns(store.runs))
+          : runsRawBytes;
+      final maxAllowedOpsBytes = min(
+        maxOperationsWriteBytes,
+        max(
+          0,
+          store.maxTotalStorageBytes - templatesOnDiskBytes - runsOnDiskBytes,
+        ),
+      );
+      if (!_fitsSingleKeyWriteLimit(
+        finalOperationsEncoded,
+        maxChars: maxOperationsStorageLength,
+        maxBytes: maxAllowedOpsBytes,
+      )) {
+        final prevStaffCount = store._operations.staff.length;
+        final prevAssetCount = store._operations.assets.length;
+        store._operations = _compactOperationsToBudget(
+          store._operations,
+          maxAllowedOpsBytes,
+        );
+        if (store._operations.staff.length != prevStaffCount ||
+            store._operations.assets.length != prevAssetCount) {
+          final postCompactRepairs = store._repairWorkLinks();
+          recoveredRuns = recoveredRuns || postCompactRepairs.runs;
+        }
+        finalOperationsEncoded = jsonEncode(store._operations.toJson());
+        finalOperationsOnDiskBytes = utf8ByteLength(finalOperationsEncoded);
+      }
+    }
 
     store.recoveredFromStorage = finalRecoveredOperations ||
         recoveredTemplates ||
@@ -331,12 +362,13 @@ class HanassikStore extends ChangeNotifier {
 
     final pendingWrites = <_PendingRecoveryWrite>[];
     if (finalRecoveredOperations && finalOperationsEncoded != null) {
+      final opsEncodedToWrite = finalOperationsEncoded;
       pendingWrites.add(
         _PendingRecoveryWrite(
           delta: finalOperationsOnDiskBytes - operationsRawBytes,
           write: () => store._saveOperationsEncoded(
             store._operations,
-            finalOperationsEncoded,
+            opsEncodedToWrite,
             allowShrinkOverBudget: true,
           ),
         ),
@@ -882,10 +914,10 @@ class HanassikStore extends ChangeNotifier {
             ) ??
             '';
 
+        final previousRun = runs[runIndex];
         final person = clearStaffLink ? null : _linkedStaff(staffId);
         final equipment = clearAssetLink ? null : _linkedAsset(assetId);
-        final nextRuns = List<WorkRun>.from(runs);
-        nextRuns[runIndex] = runs[runIndex].copyWith(
+        final nextRun = previousRun.copyWith(
           title: normalizedTitle.value,
           note: normalizedNote,
           ticketId: ticketId == null
@@ -907,12 +939,19 @@ class HanassikStore extends ChangeNotifier {
           clearAssetLink: clearAssetLink,
           priority: priority,
         );
+        final nextRuns = List<WorkRun>.from(runs);
+        nextRuns[runIndex] = nextRun;
+        final nextOperations = nextRun.assetId != previousRun.assetId
+            ? _operationsWithoutRunLinks(
+                {runId},
+                keepAssetId: nextRun.assetId,
+              )
+            : null;
 
-        await _saveRuns(nextRuns);
-        runs
-          ..clear()
-          ..addAll(nextRuns);
-        notifyListeners();
+        await _saveRunsWithOperations(
+          nextRuns,
+          nextOperations,
+        );
         return true;
       });
 
@@ -1118,28 +1157,135 @@ class HanassikStore extends ChangeNotifier {
           return false;
         }
 
-        await _saveRuns(nextRuns, allowShrinkOverBudget: true);
-        runs
-          ..clear()
-          ..addAll(nextRuns);
-        notifyListeners();
+        await _saveRunsWithOperations(
+          nextRuns,
+          _operationsWithoutRunLinks({id}),
+          allowShrinkOverBudget: true,
+        );
         return true;
       });
 
   Future<int> deleteCompletedRuns() => _mutate(() async {
-        final nextRuns = runs.where((run) => !run.isDone).toList();
-        final deletedCount = runs.length - nextRuns.length;
+        final removedIds = <String>{};
+        final nextRuns = <WorkRun>[];
+        for (final run in runs) {
+          if (run.isDone) {
+            removedIds.add(run.id);
+          } else {
+            nextRuns.add(run);
+          }
+        }
+        final deletedCount = removedIds.length;
         if (deletedCount == 0) {
           return 0;
         }
 
-        await _saveRuns(nextRuns, allowShrinkOverBudget: true);
+        await _saveRunsWithOperations(
+          nextRuns,
+          _operationsWithoutRunLinks(removedIds),
+          allowShrinkOverBudget: true,
+        );
+        return deletedCount;
+      });
+
+  _OperationsData? _operationsWithoutRunLinks(
+    Set<String> runIds, {
+    String? keepAssetId,
+  }) {
+    if (runIds.isEmpty || _operations.events.isEmpty) {
+      return null;
+    }
+    var changed = false;
+    final nextEvents = <AssetEvent>[];
+    for (final event in _operations.events) {
+      if (event.runId != null &&
+          runIds.contains(event.runId) &&
+          (keepAssetId == null || event.assetId != keepAssetId)) {
+        nextEvents.add(event.copyWith(clearRunId: true));
+        changed = true;
+      } else {
+        nextEvents.add(event);
+      }
+    }
+    return changed ? _operations.copyWith(events: nextEvents) : null;
+  }
+
+  Future<void> _saveRunsWithOperations(
+    List<WorkRun> nextRuns,
+    _OperationsData? nextOperations, {
+    bool allowShrinkOverBudget = false,
+  }) async {
+    if (nextOperations == null) {
+      await _saveRuns(
+        nextRuns,
+        allowShrinkOverBudget: allowShrinkOverBudget,
+      );
+      runs
+        ..clear()
+        ..addAll(nextRuns);
+      notifyListeners();
+      return;
+    }
+
+    final runsEncoded = _encodeRuns(nextRuns);
+    final opsEncoded = jsonEncode(nextOperations.toJson());
+    final runsBytes = utf8ByteLength(runsEncoded);
+    final opsBytes = utf8ByteLength(opsEncoded);
+    final currentRunsBytes = _storedKeyBytes(_runsKey);
+    final currentOpsBytes = _storedKeyBytes(_operationsKey);
+    final templatesBytes = _storedKeyBytes(_templatesKey);
+
+    final fitsSingleKeys = _fitsSingleKeyWriteLimit(
+          runsEncoded,
+          maxChars: maxRunsStorageLength,
+          maxBytes: maxRunsWriteBytes,
+        ) &&
+        _fitsSingleKeyWriteLimit(
+          opsEncoded,
+          maxChars: maxOperationsStorageLength,
+          maxBytes: maxOperationsWriteBytes,
+        );
+    final fitsTotal =
+        templatesBytes + runsBytes + opsBytes <= maxTotalStorageBytes ||
+            (allowShrinkOverBudget &&
+                runsBytes + opsBytes < currentRunsBytes + currentOpsBytes);
+    if (!fitsSingleKeys || !fitsTotal) {
+      throw StateError('진행 업무 저장 용량 한도를 초과했습니다.');
+    }
+
+    final runsShrink = runsBytes < currentRunsBytes;
+    try {
+      if (runsShrink) {
+        final savedRuns = await _writePreference(_runsKey, runsEncoded);
+        if (!savedRuns) {
+          throw StateError('진행 업무 저장에 실패했습니다.');
+        }
         runs
           ..clear()
           ..addAll(nextRuns);
-        notifyListeners();
-        return deletedCount;
-      });
+        final savedOps = await _writePreference(_operationsKey, opsEncoded);
+        if (!savedOps) {
+          throw const OperationsException('직원과 장비 기록을 저장하지 못했습니다.');
+        }
+        _operations = nextOperations;
+      } else {
+        final savedOps = await _writePreference(_operationsKey, opsEncoded);
+        if (!savedOps) {
+          throw const OperationsException('직원과 장비 기록을 저장하지 못했습니다.');
+        }
+        _operations = nextOperations;
+        final savedRuns = await _writePreference(_runsKey, runsEncoded);
+        if (!savedRuns) {
+          throw StateError('진행 업무 저장에 실패했습니다.');
+        }
+        runs
+          ..clear()
+          ..addAll(nextRuns);
+      }
+    } finally {
+      notifyListeners();
+    }
+  }
 
   void dismissRecoveryNotice() {
     if (!recoveredFromStorage) {

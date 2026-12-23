@@ -682,13 +682,30 @@ class _RecordEditor extends StatefulWidget {
   State<_RecordEditor> createState() => _RecordEditorState();
 }
 
+const _accessibleRed = CupertinoDynamicColor.withBrightness(
+  color: Color(0xFFC62828),
+  darkColor: Color(0xFFFF453A),
+);
+
+const _destructiveForeground = CupertinoDynamicColor.withBrightness(
+  color: CupertinoColors.white,
+  darkColor: Color(0xFF0D100E),
+);
+
 class _RecordEditorState extends State<_RecordEditor> {
   final _form = GlobalKey<FormState>();
+  final _scrollController = ScrollController();
   final _values = <String, String>{};
   late WorkLocation? _location = widget.initialLocation;
   late StaffStatus? _status = widget.initialStaffStatus;
   bool _saving = false;
   String? _error;
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -704,6 +721,7 @@ class _RecordEditorState extends State<_RecordEditor> {
         child: Form(
           key: _form,
           child: ListView(
+            controller: _scrollController,
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             padding: const EdgeInsets.only(bottom: 24),
             children: [
@@ -831,7 +849,7 @@ class _RecordEditorState extends State<_RecordEditor> {
                     child: Text(
                       error,
                       style: TextStyle(
-                        color: CupertinoColors.systemRed.resolveFrom(context),
+                        color: _accessibleRed.resolveFrom(context),
                       ),
                     ),
                   ),
@@ -841,21 +859,18 @@ class _RecordEditorState extends State<_RecordEditor> {
                 child: CupertinoButton.filled(
                   minimumSize: const Size.square(48),
                   color: widget.destructive
-                      ? const CupertinoDynamicColor.withBrightness(
-                          color: Color(0xFFC62828),
-                          darkColor: Color(0xFFFF453A),
-                        )
+                      ? _accessibleRed.resolveFrom(context)
                       : null,
                   foregroundColor: widget.destructive
-                      ? const CupertinoDynamicColor.withBrightness(
-                          color: CupertinoColors.white,
-                          darkColor: Color(0xFF0D100E),
-                        )
+                      ? _destructiveForeground.resolveFrom(context)
                       : null,
                   onPressed: _saving ? null : _save,
                   child: _saving
-                      ? CupertinoActivityIndicator(
-                          color: CupertinoColors.label.resolveFrom(context),
+                      ? Semantics(
+                          label: widget.destructive ? '처리 중' : '저장 중',
+                          child: CupertinoActivityIndicator(
+                            color: CupertinoColors.label.resolveFrom(context),
+                          ),
                         )
                       : Text(widget.buttonLabel),
                 ),
@@ -869,7 +884,13 @@ class _RecordEditorState extends State<_RecordEditor> {
 
   Future<void> _save() async {
     final form = _form.currentState!;
-    if (_saving || !form.validate()) return;
+    if (_saving) return;
+    if (!form.validate()) {
+      if (_scrollController.hasClients && _scrollController.offset > 0) {
+        _scrollController.jumpTo(0);
+      }
+      return;
+    }
     form.save();
     FocusScope.of(context).unfocus();
     setState(() {
@@ -1139,12 +1160,16 @@ Widget _tile(
   VoidCallback open, {
   bool grouped = false,
 }) {
-  final tile = CupertinoListTile.notched(
-    title: Text(title),
-    subtitle: Text(subtitle),
-    trailing: const CupertinoListTileChevron(),
-    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-    onTap: open,
+  final tile = Semantics(
+    button: true,
+    enabled: true,
+    child: CupertinoListTile.notched(
+      title: Text(title),
+      subtitle: Text(subtitle),
+      trailing: const CupertinoListTileChevron(),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      onTap: open,
+    ),
   );
   return grouped
       ? tile
@@ -1186,27 +1211,31 @@ Widget _action(
   VoidCallback? perform, {
   bool destructive = false,
 }) {
-  return CupertinoListTile.notched(
-    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-    title: Builder(
-      builder: (context) => Text(
-        label,
-        style: TextStyle(
-          color: perform == null
-              ? CupertinoColors.inactiveGray.resolveFrom(context)
-              : destructive
-                  ? CupertinoColors.systemRed.resolveFrom(context)
-                  : CupertinoTheme.of(context).primaryColor,
+  return Semantics(
+    button: true,
+    enabled: perform != null,
+    child: CupertinoListTile.notched(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      title: Builder(
+        builder: (context) => Text(
+          label,
+          style: TextStyle(
+            color: perform == null
+                ? CupertinoColors.inactiveGray.resolveFrom(context)
+                : destructive
+                    ? _accessibleRed.resolveFrom(context)
+                    : CupertinoTheme.of(context).primaryColor,
+          ),
         ),
       ),
+      trailing: perform == null
+          ? const Opacity(
+              opacity: 0.4,
+              child: CupertinoListTileChevron(),
+            )
+          : const CupertinoListTileChevron(),
+      onTap: perform,
     ),
-    trailing: perform == null
-        ? const Opacity(
-            opacity: 0.4,
-            child: CupertinoListTileChevron(),
-          )
-        : const CupertinoListTileChevron(),
-    onTap: perform,
   );
 }
 

@@ -4200,6 +4200,133 @@ void main() {
     });
     expect(parsed.endedAt, DateTime.parse('2026-06-24T10:00:00.000Z'));
   });
+
+  test(
+      'updateRunDetails, deleteRun, and deleteCompletedRuns clear stale AssetEvent.runId links and preserve backup round-trip',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+
+    final staff = await store.saveStaff(
+      code: 'IT-501',
+      name: '김연결',
+    );
+    final assetA = await store.saveAsset(tag: 'NB-501', name: '노트북 A');
+    final assetB = await store.saveAsset(tag: 'NB-502', name: '노트북 B');
+    final template = WorkTemplate(
+      id: 't-link-clean',
+      title: '자산 점검',
+      steps: ['확인'],
+    );
+
+    // 1. updateRunDetails changing assetId clears mismatched event.runId
+    await store.startRun(template, title: '업무 1', assetId: assetA.id);
+    final run1 = store.runs.first;
+    await store.assignAsset(assetA.id, staff.id, runId: run1.id);
+    expect(
+      store.assetEvents.where((e) => e.runId == run1.id),
+      hasLength(1),
+    );
+
+    await store.updateRunDetails(
+      run1.id,
+      title: run1.title,
+      note: '',
+      assetId: assetB.id,
+    );
+    expect(store.assetEvents.where((e) => e.runId == run1.id), isEmpty);
+
+    // 2. deleteRun clears deleted run's event.runId
+    await store.startRun(template, title: '업무 2', assetId: assetA.id);
+    final run2 = store.runs.first;
+    await store.checkInAsset(assetA.id, runId: run2.id);
+    expect(
+      store.assetEvents.where((e) => e.runId == run2.id),
+      hasLength(1),
+    );
+    expect(await store.deleteRun(run2.id), isTrue);
+    expect(store.assetEvents.where((e) => e.runId == run2.id), isEmpty);
+
+    // 3. deleteCompletedRuns clears completed run's event.runId
+    await store.startRun(template, title: '업무 3', assetId: assetA.id);
+    final run3 = store.runs.first;
+    await store.finishInspection(assetA.id, runId: run3.id);
+    await store.toggleStep(run3.id, 0, true);
+    expect(await store.deleteCompletedRuns(), 1);
+    expect(store.assetEvents.where((e) => e.runId == run3.id), isEmpty);
+
+    // 4. Reload must not report false corruption, and backup must round-trip.
+    final reloaded = await HanassikStore.load();
+    addTearDown(reloaded.dispose);
+    expect(reloaded.recoveredFromStorage, isFalse);
+
+    final backupBytes = reloaded.exportBackup();
+    SharedPreferences.setMockInitialValues({});
+    final restored = await HanassikStore.load();
+    addTearDown(restored.dispose);
+    final imported = await restored.importBackup(backupBytes);
+    expect(imported.assets, 2);
+    expect(imported.staff, 1);
+  });
+
+  test(
+      'load compacts operations instead of throwing when repairing dangling runId expands payload past total budget',
+      () async {
+    final minimalOps = jsonEncode({
+      'staff': [
+        for (var i = 0; i < 8; i++)
+          {
+            'id': 's$i',
+            'code': 'E$i',
+            'name': '직원$i',
+          },
+      ],
+      'assets': [
+        {
+          'id': 'a0',
+          'tag': 'NB-0',
+          'name': '노트북',
+        },
+      ],
+      'events': [
+        for (var i = 0; i < 4; i++)
+          {
+            'id': 'e$i',
+            'assetId': 'a0',
+            'runId': 'r',
+            'kind': 'registered',
+            'at': '2026-06-24T00:00:00.000Z',
+          },
+      ],
+    });
+    final templatesRaw = '[]';
+    final runsRaw = '[]';
+    // Budget fits the raw compact JSON with omitted default keys, but NOT the
+    // expanded re-serialized JSON emitted after _repairWorkLinks() clears runId.
+    final rawTotalBytes = HanassikStore.utf8ByteLength(minimalOps) +
+        HanassikStore.utf8ByteLength(templatesRaw) +
+        HanassikStore.utf8ByteLength(runsRaw);
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': true,
+      _templatesKey: templatesRaw,
+      _runsKey: runsRaw,
+      _operationsKey: minimalOps,
+    });
+
+    final store = await HanassikStore.load(
+      maxTotalStorageBytes: rawTotalBytes + 20,
+    );
+    addTearDown(store.dispose);
+    expect(store.recoveredFromStorage, isTrue);
+    expect(store.assetEvents.every((event) => event.runId == null), isTrue);
+
+    final reloaded = await HanassikStore.load(
+      maxTotalStorageBytes: rawTotalBytes + 20,
+    );
+    addTearDown(reloaded.dispose);
+    expect(reloaded.recoveredFromStorage, isFalse);
+  });
 }
 
 class _SpySharedPreferences implements SharedPreferences {

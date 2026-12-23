@@ -118,6 +118,14 @@ class _LinkBudget {
   return null;
 }
 
+FileSystemEntityType? _safeEntityTypeSync(String path) {
+  try {
+    return _fsOps.entityTypeSync(path, followLinks: false);
+  } on FileSystemException {
+    return null;
+  }
+}
+
 String fsResolveCanonicalFileSystemPath(String rawPath) {
   return _resolveCanonicalPath(rawPath, _LinkBudget(_maxSymlinkExpansions));
 }
@@ -144,7 +152,10 @@ String _resolveCanonicalPath(String rawPath, _LinkBudget budget) {
     }
 
     final candidate = _joinPath(current, segment);
-    final type = _fsOps.entityTypeSync(candidate, followLinks: false);
+    final type = _safeEntityTypeSync(candidate);
+    if (type == null) {
+      return '';
+    }
     if (type == FileSystemEntityType.notFound) {
       sawUnverifiedSegment = true;
       current = candidate;
@@ -244,8 +255,7 @@ bool fsDeleteFileIfWithinDirectory(
   if (trimmedRoot.isEmpty || _parseAbsolutePath(targetPath) == null) {
     return false;
   }
-  if (_fsOps.entityTypeSync(trimmedRoot, followLinks: false) !=
-      FileSystemEntityType.directory) {
+  if (_safeEntityTypeSync(trimmedRoot) != FileSystemEntityType.directory) {
     return false;
   }
 
@@ -254,7 +264,7 @@ bool fsDeleteFileIfWithinDirectory(
     return false;
   }
 
-  final rawType = _fsOps.entityTypeSync(targetPath, followLinks: false);
+  final rawType = _safeEntityTypeSync(targetPath);
   if (rawType != FileSystemEntityType.file) {
     return false;
   }
@@ -265,8 +275,7 @@ bool fsDeleteFileIfWithinDirectory(
     return false;
   }
 
-  final canonicalType =
-      _fsOps.entityTypeSync(canonicalTarget, followLinks: false);
+  final canonicalType = _safeEntityTypeSync(canonicalTarget);
   if (canonicalType != FileSystemEntityType.file) {
     return false;
   }
@@ -292,7 +301,7 @@ int fsClearDirectoryContentsWithinRoot(String rootPath) {
   if (trimmedRoot.isEmpty) {
     return 0;
   }
-  final rootType = _fsOps.entityTypeSync(trimmedRoot, followLinks: false);
+  final rootType = _safeEntityTypeSync(trimmedRoot);
   if (rootType != FileSystemEntityType.directory) {
     return 0;
   }
@@ -331,8 +340,9 @@ int _deleteChildrenWithinRoot(String canonicalRoot, Directory rootDir) {
     }
 
     for (final entry in entries) {
-      final type = _fsOps.entityTypeSync(entry.path, followLinks: false);
-      if (type == FileSystemEntityType.link ||
+      final type = _safeEntityTypeSync(entry.path);
+      if (type == null ||
+          type == FileSystemEntityType.link ||
           type == FileSystemEntityType.notFound) {
         continue;
       }
@@ -343,8 +353,10 @@ int _deleteChildrenWithinRoot(String canonicalRoot, Directory rootDir) {
       }
       final expectedCanonical = _joinPath(frame.canonical, entryName);
       final canonicalEntry = fsResolveCanonicalFileSystemPath(entry.path);
-      if (canonicalEntry != expectedCanonical ||
-          !_isFsPathWithin(canonicalRoot, canonicalEntry)) {
+      final matchesExpected = fsIsCaseSensitiveFileSystem
+          ? canonicalEntry == expectedCanonical
+          : canonicalEntry.toLowerCase() == expectedCanonical.toLowerCase();
+      if (!matchesExpected || !_isFsPathWithin(canonicalRoot, canonicalEntry)) {
         continue;
       }
 
@@ -385,8 +397,7 @@ void _pruneEmptyParent(String canonicalTarget, String pruneRootPath) {
   if (trimmedPruneRoot.isEmpty) {
     return;
   }
-  if (_fsOps.entityTypeSync(trimmedPruneRoot, followLinks: false) !=
-      FileSystemEntityType.directory) {
+  if (_safeEntityTypeSync(trimmedPruneRoot) != FileSystemEntityType.directory) {
     return;
   }
 
@@ -397,8 +408,7 @@ void _pruneEmptyParent(String canonicalTarget, String pruneRootPath) {
 
   var parentPath = _parentPath(canonicalTarget);
   while (parentPath != null) {
-    if (_fsOps.entityTypeSync(parentPath, followLinks: false) !=
-        FileSystemEntityType.directory) {
+    if (_safeEntityTypeSync(parentPath) != FileSystemEntityType.directory) {
       return;
     }
 

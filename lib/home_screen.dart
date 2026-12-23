@@ -1087,7 +1087,16 @@ class _RunsViewState extends State<RunsView>
             final filePath = extracted.path;
             if (filePath != null && filePath.isNotEmpty) {
               if (pickerCacheDir != null) {
-                if (!isFilePathWithinDirectory(pickerCacheDir, filePath)) {
+                var withinCache = false;
+                try {
+                  withinCache = isFilePathWithinDirectory(
+                    pickerCacheDir,
+                    filePath,
+                  );
+                } on Object {
+                  withinCache = false;
+                }
+                if (!withinCache) {
                   skippedCount++;
                   continue;
                 }
@@ -1211,6 +1220,9 @@ class _RunsViewState extends State<RunsView>
             errorMessage = '첨부파일을 선택하지 못했습니다.';
             return;
           }
+          if (!context.mounted) {
+            return;
+          }
 
           bool saved;
           try {
@@ -1242,6 +1254,10 @@ class _RunsViewState extends State<RunsView>
         } else if (noticeMessage != null) {
           _showNotice(context, noticeMessage!);
         }
+      }
+    } on Object {
+      if (context.mounted) {
+        _showError(context, '첨부파일을 선택하지 못했습니다.');
       }
     } finally {
       _isPickingAttachments = false;
@@ -1469,7 +1485,13 @@ class RunCard extends StatelessWidget {
                         style: _captionStyle(context).copyWith(
                           color: run.priority == RunPriority.urgent &&
                                   !run.isDone
-                              ? _resolved(CupertinoColors.systemRed, context)
+                              ? _resolved(
+                                  const CupertinoDynamicColor.withBrightness(
+                                    color: Color(0xFFC62828),
+                                    darkColor: Color(0xFFFF453A),
+                                  ),
+                                  context,
+                                )
                               : _secondaryLabelColor(context),
                         ),
                       ),
@@ -2421,6 +2443,7 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _titleController;
   late final TextEditingController _noteController;
+  final _scrollController = ScrollController();
   late final TextEditingController _ticketController;
   late final TextEditingController _requesterController;
   late final TextEditingController _assetController;
@@ -2444,6 +2467,7 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
 
   @override
   void dispose() {
+    _scrollController.dispose();
     _titleController.dispose();
     _noteController.dispose();
     _ticketController.dispose();
@@ -2471,6 +2495,7 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
       child: Form(
         key: _formKey,
         child: ListView(
+          controller: _scrollController,
           shrinkWrap: true,
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
           children: [
@@ -2697,7 +2722,13 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
   }
 
   Future<void> _save() async {
-    if (_isSaving || !_formKey.currentState!.validate()) {
+    if (_isSaving) {
+      return;
+    }
+    if (!_formKey.currentState!.validate()) {
+      if (_scrollController.hasClients && _scrollController.offset > 0) {
+        _scrollController.jumpTo(0);
+      }
       return;
     }
 
@@ -2827,6 +2858,8 @@ class _WorkLinkScreenState extends State<_WorkLinkScreen> {
               child: choices.isEmpty
                   ? const Center(child: Text('검색 결과가 없습니다'))
                   : ListView.builder(
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
                       itemCount: choices.length,
                       itemBuilder: (context, index) {
                         final choice = choices[index];
@@ -3072,7 +3105,10 @@ class _AddTemplateSheetState extends State<AddTemplateSheet> {
                             _stepsError!,
                             style: _bodyStyle(context).copyWith(
                               color: _resolved(
-                                CupertinoColors.systemRed,
+                                const CupertinoDynamicColor.withBrightness(
+                                  color: Color(0xFFC62828),
+                                  darkColor: Color(0xFFFF453A),
+                                ),
                                 context,
                               ),
                             ),
@@ -3584,7 +3620,9 @@ class _NoticeHostState extends State<_NoticeHost> {
             Positioned(
               left: 16,
               right: 16,
-              bottom: MediaQuery.paddingOf(context).bottom + 16,
+              bottom: MediaQuery.viewInsetsOf(context).bottom +
+                  MediaQuery.paddingOf(context).bottom +
+                  16,
               child: IgnorePointer(
                 child: Semantics(
                   liveRegion: true,

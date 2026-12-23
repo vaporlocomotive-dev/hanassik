@@ -826,6 +826,53 @@ void main() {
       expect(button.color, isNull);
     }
   });
+
+  testWidgets(
+      'destructive retire button resolves contrasting foreground color in light and dark mode',
+      (tester) async {
+    for (final brightness in const [Brightness.light, Brightness.dark]) {
+      SharedPreferences.setMockInitialValues({});
+      final store = await HanassikStore.load();
+      addTearDown(store.dispose);
+      await store.saveAsset(tag: 'NB-777', name: '폐기 테스트 노트북');
+
+      await tester.pumpWidget(CupertinoApp(
+        key: ValueKey('retire_contrast_${brightness.name}'),
+        theme: CupertinoThemeData(
+          brightness: brightness,
+          primaryColor: const CupertinoDynamicColor.withBrightness(
+            color: Color(0xFF2F6B4F),
+            darkColor: Color(0xFF78CDA2),
+          ),
+          primaryContrastingColor: const CupertinoDynamicColor.withBrightness(
+            color: CupertinoColors.white,
+            darkColor: Color(0xFF0D100E),
+          ),
+        ),
+        home: CupertinoPageScaffold(
+          child: SafeArea(
+            child: OperationsView(
+              store: store,
+              onStartWork: (_, {staffId, assetId}) {},
+              onShowWork: ({staffId, assetId}) {},
+            ),
+          ),
+        ),
+      ));
+
+      await _tap(tester, find.text('IT 자산'));
+      await _tap(tester, find.text('폐기 테스트 노트북'));
+      await _tap(tester, find.text('폐기 처리'));
+
+      final label = find.text('폐기');
+      expect(label, findsOneWidget);
+      final paragraph = tester.renderObject<RenderParagraph>(label);
+      expect(
+        paragraph.text.style?.color?.toARGB32(),
+        brightness == Brightness.dark ? 0xFF0D100E : 0xFFFFFFFF,
+      );
+    }
+  });
 }
 
 class _DelayedSetStringPreferences implements SharedPreferences {
