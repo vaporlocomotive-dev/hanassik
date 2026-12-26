@@ -62,6 +62,10 @@ const _brandTint = CupertinoDynamicColor.withBrightness(
   color: Color(0xFFE7F0EA),
   darkColor: Color(0xFF193126),
 );
+const _brandContrastingColor = CupertinoDynamicColor.withBrightness(
+  color: CupertinoColors.white,
+  darkColor: Color(0xFF0D100E),
+);
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, @visibleForTesting this.loadStore});
@@ -75,47 +79,72 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   late Future<HanassikStore> _storeFuture;
+  bool _isReloading = false;
 
   @override
   void initState() {
     super.initState();
-    _storeFuture = (widget.loadStore ?? HanassikStore.load)();
+    _storeFuture = _loadStore();
+  }
+
+  Future<HanassikStore> _loadStore() async {
+    _isReloading = true;
+    try {
+      return await (widget.loadStore ?? HanassikStore.load)();
+    } finally {
+      _isReloading = false;
+    }
   }
 
   void _reloadStore() {
+    if (_isReloading) {
+      return;
+    }
     setState(() {
-      _storeFuture = (widget.loadStore ?? HanassikStore.load)();
+      _storeFuture = _loadStore();
     });
   }
 
   @override
   Widget build(BuildContext context) {
+    final overlayStyle = CupertinoTheme.brightnessOf(context) == Brightness.dark
+        ? SystemUiOverlayStyle.light
+        : SystemUiOverlayStyle.dark;
     return FutureBuilder<HanassikStore>(
       future: _storeFuture,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
-          return CupertinoPageScaffold(
-            child: Center(
-              child: Semantics(
-                label: '데이터 불러오는 중',
-                child: const CupertinoActivityIndicator(radius: 14),
+          return AnnotatedRegion<SystemUiOverlayStyle>(
+            value: overlayStyle,
+            child: CupertinoPageScaffold(
+              child: Center(
+                child: Semantics(
+                  label: '데이터 불러오는 중',
+                  child: const CupertinoActivityIndicator(radius: 14),
+                ),
               ),
             ),
           );
         }
 
         if (snapshot.hasError) {
-          return CupertinoPageScaffold(
-            child: SafeArea(child: LoadErrorState(onRetry: _reloadStore)),
+          return AnnotatedRegion<SystemUiOverlayStyle>(
+            value: overlayStyle,
+            child: CupertinoPageScaffold(
+              child: SafeArea(child: LoadErrorState(onRetry: _reloadStore)),
+            ),
           );
         }
 
         if (!snapshot.hasData) {
-          return CupertinoPageScaffold(
-            child: Center(
-              child: Semantics(
-                label: '데이터 불러오는 중',
-                child: const CupertinoActivityIndicator(radius: 14),
+          return AnnotatedRegion<SystemUiOverlayStyle>(
+            value: overlayStyle,
+            child: CupertinoPageScaffold(
+              child: Center(
+                child: Semantics(
+                  label: '데이터 불러오는 중',
+                  child: const CupertinoActivityIndicator(radius: 14),
+                ),
               ),
             ),
           );
@@ -336,10 +365,13 @@ class _HanassikHomeState extends State<HanassikHome> {
   }
 
   void _showWork({String? staffId, String? assetId}) {
+    final scopeChanged = _queueStaffId != staffId || _queueAssetId != assetId;
     setState(() {
       _queueStaffId = staffId;
       _queueAssetId = assetId;
-      _queueRevision++;
+      if (scopeChanged) {
+        _queueRevision++;
+      }
     });
     _selectTab(0);
   }
@@ -403,8 +435,6 @@ class _HanassikHomeState extends State<HanassikHome> {
   Future<void> _showBackupActions(BuildContext context) async {
     if (_isHandlingBackup) return;
     setState(() => _isHandlingBackup = true);
-    final pickedPaths = <String>[];
-    String? pickerCacheDir;
     bool? export;
 
     try {
@@ -440,11 +470,13 @@ class _HanassikHomeState extends State<HanassikHome> {
         } on FormatException catch (error) {
           throw _BackupUserException(error.message);
         }
-        final savedUri = await FilePicker.saveFile(
-          fileName:
-              'hanassik-${DateTime.now().toIso8601String().split('T').first}.json',
-          bytes: bytes,
-          mimeType: 'application/json',
+        final savedUri = await _runSerializedPickerOperation(
+          () => FilePicker.saveFile(
+            fileName:
+                'hanassik-${DateTime.now().toIso8601String().split('T').first}.json',
+            bytes: bytes,
+            mimeType: 'application/json',
+          ),
         );
         if (savedUri != null && context.mounted) {
           _showNotice(context, '백업 파일을 저장했습니다.');
@@ -452,52 +484,64 @@ class _HanassikHomeState extends State<HanassikHome> {
         return;
       }
 
-      final file = await FilePicker.pickFile();
-      if (file == null) return;
-      final extracted = _extractPickedFilePath(file);
-      if (extracted.isInvalid) {
-        throw const _BackupUserException('지원되는 하나씩 백업 파일을 선택하세요.');
-      }
-      final filePath = extracted.path;
-      final enforceAndroidPickerBoundary =
-          !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-      if (filePath != null && filePath.isNotEmpty) {
-        pickedPaths.add(filePath);
-        pickerCacheDir = await PickerCacheBridge.getPickerCacheDir();
-        if (pickerCacheDir != null) {
-          if (!isFilePathWithinDirectory(pickerCacheDir, filePath)) {
+      String? noticeMessage;
+      await _runSerializedPickerOperation(() async {
+        final pickedPaths = <String>[];
+        String? pickerCacheDir;
+        try {
+          final file = await FilePicker.pickFile();
+          if (file == null) return;
+          final extracted = _extractPickedFilePath(file);
+          if (extracted.isInvalid) {
             throw const _BackupUserException('지원되는 하나씩 백업 파일을 선택하세요.');
           }
-        } else if (enforceAndroidPickerBoundary) {
-          throw const _BackupUserException('지원되는 하나씩 백업 파일을 선택하세요.');
+          final filePath = extracted.path;
+          final enforceAndroidPickerBoundary =
+              !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+          if (filePath != null && filePath.isNotEmpty) {
+            pickedPaths.add(filePath);
+            pickerCacheDir = await PickerCacheBridge.getPickerCacheDir();
+            if (pickerCacheDir != null) {
+              if (!isFilePathWithinDirectory(pickerCacheDir, filePath)) {
+                throw const _BackupUserException('지원되는 하나씩 백업 파일을 선택하세요.');
+              }
+            } else if (enforceAndroidPickerBoundary) {
+              throw const _BackupUserException('지원되는 하나씩 백업 파일을 선택하세요.');
+            }
+          }
+          final knownLength = file.lengthSync() ?? await file.length();
+          if (knownLength != null && knownLength <= 0) {
+            throw const _BackupUserException('지원되는 하나씩 백업 파일을 선택하세요.');
+          }
+          if (knownLength != null &&
+              knownLength > HanassikStore.maxBackupBytes) {
+            throw const _BackupUserException('백업 파일 용량 한도를 초과했습니다.');
+          }
+          final bytes = await readBoundedStream(
+            file.readAsByteStream(),
+            maxBytes: HanassikStore.maxBackupBytes,
+          );
+          if (bytes == null || bytes.isEmpty) {
+            throw const _BackupUserException('백업 파일을 읽을 수 없거나 용량 한도를 초과했습니다.');
+          }
+          if (!context.mounted) return;
+          final ({int templates, int runs, int staff, int assets}) imported;
+          try {
+            imported = await widget.store.importBackup(bytes);
+          } on FormatException catch (error) {
+            throw _BackupUserException(error.message);
+          }
+          noticeMessage =
+              '템플릿 ${imported.templates}개, 업무 ${imported.runs}개, 직원 ${imported.staff}명, 자산 ${imported.assets}개를 가져왔습니다.';
+        } finally {
+          await _cleanupPickerTemporaryFiles(
+            pickedPaths: pickedPaths,
+            pickerCacheDir: pickerCacheDir,
+          );
         }
-      }
-      final knownLength = file.lengthSync() ?? await file.length();
-      if (knownLength != null && knownLength <= 0) {
-        throw const _BackupUserException('지원되는 하나씩 백업 파일을 선택하세요.');
-      }
-      if (knownLength != null && knownLength > HanassikStore.maxBackupBytes) {
-        throw const _BackupUserException('백업 파일 용량 한도를 초과했습니다.');
-      }
-      final bytes = await readBoundedStream(
-        file.readAsByteStream(),
-        maxBytes: HanassikStore.maxBackupBytes,
-      );
-      if (bytes == null || bytes.isEmpty) {
-        throw const _BackupUserException('백업 파일을 읽을 수 없거나 용량 한도를 초과했습니다.');
-      }
-      if (!context.mounted) return;
-      final ({int templates, int runs, int staff, int assets}) imported;
-      try {
-        imported = await widget.store.importBackup(bytes);
-      } on FormatException catch (error) {
-        throw _BackupUserException(error.message);
-      }
-      if (context.mounted) {
-        _showNotice(
-          context,
-          '템플릿 ${imported.templates}개, 업무 ${imported.runs}개, 직원 ${imported.staff}명, 자산 ${imported.assets}개를 가져왔습니다.',
-        );
+      });
+      if (context.mounted && noticeMessage != null) {
+        _showNotice(context, noticeMessage!);
       }
     } on _BackupUserException catch (error) {
       if (context.mounted) _showError(context, error.message);
@@ -513,19 +557,10 @@ class _HanassikHomeState extends State<HanassikHome> {
         );
       }
     } finally {
-      try {
-        if (export == false) {
-          await _cleanupPickerTemporaryFiles(
-            pickedPaths: pickedPaths,
-            pickerCacheDir: pickerCacheDir,
-          );
-        }
-      } finally {
-        if (mounted) {
-          setState(() => _isHandlingBackup = false);
-        } else {
-          _isHandlingBackup = false;
-        }
+      if (mounted) {
+        setState(() => _isHandlingBackup = false);
+      } else {
+        _isHandlingBackup = false;
       }
     }
   }
@@ -603,6 +638,9 @@ class _RunsViewState extends State<RunsView>
   final _resultsScroll = ScrollController(keepScrollOffset: false);
   _RunFilter _filter = _RunFilter.all;
   bool _isPickingAttachments = false;
+  bool _isDeletingCompleted = false;
+  final Set<String> _deletingRunIds = <String>{};
+  final Set<String> _togglingSteps = <String>{};
   final Set<String> _removingAttachmentIds = <String>{};
 
   HanassikStore get store => widget.store;
@@ -816,8 +854,7 @@ class _RunsViewState extends State<RunsView>
                         CupertinoButton(
                           padding: const EdgeInsets.symmetric(horizontal: 8),
                           minimumSize: const Size.square(48),
-                          onPressed: () =>
-                              _deleteCompletedRuns(context, completedCount),
+                          onPressed: () => _deleteCompletedRuns(completedCount),
                           child: const Text('완료 기록 정리'),
                         ),
                     ],
@@ -833,21 +870,21 @@ class _RunsViewState extends State<RunsView>
                   direction: DismissDirection.endToStart,
                   background: const _DeleteBackground(),
                   confirmDismiss: (_) async {
-                    await _deleteRun(context, run);
+                    await _deleteRun(run);
                     // The list removes the row only after the store saves.
                     return false;
                   },
                   child: RunCard(
                     run: run,
                     onToggle: (stepIndex, value) =>
-                        _toggleRunStep(context, run, stepIndex, value),
-                    onEditDetails: () => _editRunDetails(context, run),
-                    onDelete: () => _deleteRun(context, run),
+                        _toggleRunStep(run, stepIndex, value),
+                    onEditDetails: () => _editRunDetails(run),
+                    onDelete: () => _deleteRun(run),
                     onToggleWaiting:
-                        run.isDone ? null : () => _toggleWaiting(context, run),
-                    onAddAttachments: () => _addAttachments(context, run),
+                        run.isDone ? null : () => _toggleWaiting(run),
+                    onAddAttachments: () => _addAttachments(run),
                     onRemoveAttachment: (attachment) =>
-                        _removeAttachment(context, run, attachment),
+                        _removeAttachment(run, attachment),
                     onAddTroubleshooting: (stage, text) =>
                         store.addTroubleshootingEntry(run.id, stage, text),
                   ),
@@ -863,6 +900,16 @@ class _RunsViewState extends State<RunsView>
   void _refreshResults([VoidCallback? update]) {
     setState(() => update?.call());
     if (_resultsScroll.hasClients) _resultsScroll.jumpTo(0);
+  }
+
+  void _resetSearchAndFilter() {
+    if (_searchController.text.isEmpty && _filter == _RunFilter.all) {
+      return;
+    }
+    setState(() {
+      _searchController.clear();
+      _filter = _RunFilter.all;
+    });
   }
 
   bool _matches(WorkRun run, String query) {
@@ -900,50 +947,57 @@ class _RunsViewState extends State<RunsView>
       });
   }
 
-  Future<void> _deleteRun(BuildContext context, WorkRun run) async {
-    final confirmed = await _confirmDelete(
-      context,
-      title: '진행 업무 삭제',
-      message: '"${run.title}" 업무와 첨부파일을 삭제할까요?',
-    );
-    if (!confirmed || !context.mounted) {
+  Future<void> _deleteRun(WorkRun run) async {
+    if (!_deletingRunIds.add(run.id)) {
       return;
     }
-
     try {
-      final deleted = await store.deleteRun(run.id);
-      if (deleted && run.attachments.isNotEmpty) {
-        await _clearPickerTemporaryFiles();
+      final confirmed = await _confirmDelete(
+        context,
+        title: '진행 업무 삭제',
+        message: '"${run.title}" 업무와 첨부파일을 삭제할까요?',
+      );
+      if (!confirmed || !mounted) {
+        return;
       }
-      if (deleted && context.mounted) {
-        _showNotice(context, '"${run.title}" 업무를 삭제했습니다.');
+
+      try {
+        final deleted = await store.deleteRun(run.id);
+        if (deleted && mounted) {
+          if (store.runs.isEmpty) {
+            _resetSearchAndFilter();
+          }
+          _showNotice(context, '"${run.title}" 업무를 삭제했습니다.');
+        }
+      } on Object {
+        if (mounted) {
+          _showError(context, '진행 업무를 삭제하지 못했습니다.');
+        }
       }
-    } on Object {
-      if (context.mounted) {
-        _showError(context, '진행 업무를 삭제하지 못했습니다.');
-      }
+    } finally {
+      _deletingRunIds.remove(run.id);
     }
   }
 
-  Future<void> _toggleWaiting(BuildContext context, WorkRun run) async {
+  Future<void> _toggleWaiting(WorkRun run) async {
     try {
       final saved = await store.setRunWaiting(run.id, !run.isWaiting);
-      if (context.mounted && !saved) {
+      if (mounted && !saved) {
         _showError(context, '업무 상태를 변경하지 못했습니다.');
       }
     } on Object {
-      if (context.mounted) {
+      if (mounted) {
         _showError(context, '업무 상태를 변경하지 못했습니다.');
       }
     }
   }
 
-  Future<void> _editRunDetails(BuildContext context, WorkRun run) async {
+  Future<void> _editRunDetails(WorkRun run) async {
     final updatedRun = await _showCupertinoSheet<_RunDetailsResult>(
       context,
       EditRunDetailsSheet(store: store, run: run),
     );
-    if (updatedRun == null || !context.mounted) {
+    if (updatedRun == null || !mounted) {
       return;
     }
 
@@ -951,54 +1005,61 @@ class _RunsViewState extends State<RunsView>
   }
 
   Future<void> _toggleRunStep(
-    BuildContext context,
     WorkRun run,
     int index,
     bool value,
   ) async {
+    final key = '${run.id}\u0000$index';
+    if (!_togglingSteps.add(key)) {
+      return;
+    }
     try {
       await store.toggleStep(run.id, index, value);
     } on Object {
-      if (context.mounted) {
+      if (mounted) {
         _showError(context, '체크 상태를 저장하지 못했습니다.');
       }
+    } finally {
+      _togglingSteps.remove(key);
     }
   }
 
-  Future<void> _deleteCompletedRuns(
-    BuildContext context,
-    int completedCount,
-  ) async {
-    final confirmed = await _confirmDelete(
-      context,
-      title: '완료된 업무 삭제',
-      message: '완료된 업무 $completedCount개와 첨부파일을 삭제할까요?',
-    );
-    if (!confirmed || !context.mounted) {
+  Future<void> _deleteCompletedRuns(int completedCount) async {
+    if (_isDeletingCompleted) {
       return;
     }
-
+    _isDeletingCompleted = true;
     try {
-      final hadAttachments = store.runs.any(
-        (run) => run.isDone && run.attachments.isNotEmpty,
+      final confirmed = await _confirmDelete(
+        context,
+        title: '완료된 업무 삭제',
+        message: '완료된 업무 $completedCount개와 첨부파일을 삭제할까요?',
       );
-      final deletedCount = await store.deleteCompletedRuns();
-      if (hadAttachments && deletedCount > 0) {
-        await _clearPickerTemporaryFiles();
-      }
-      if (!context.mounted || deletedCount == 0) {
+      if (!confirmed || !mounted) {
         return;
       }
 
-      _showNotice(context, '완료된 업무 $deletedCount개를 삭제했습니다.');
-    } on Object {
-      if (context.mounted) {
-        _showError(context, '완료된 업무를 삭제하지 못했습니다.');
+      try {
+        final deletedCount = await store.deleteCompletedRuns();
+        if (!mounted || deletedCount == 0) {
+          return;
+        }
+        if (store.runs.isEmpty) {
+          _resetSearchAndFilter();
+        }
+
+        _showNotice(context, '완료된 업무 $deletedCount개를 삭제했습니다.');
+      } on Object {
+        if (mounted) {
+          _showError(context, '완료된 업무를 삭제하지 못했습니다.');
+        }
       }
+    } finally {
+      _isDeletingCompleted = false;
     }
   }
 
-  Future<void> _addAttachments(BuildContext context, WorkRun run) async {
+  Future<void> _addAttachments(WorkRun run) async {
     if (_isPickingAttachments) {
       return;
     }
@@ -1020,237 +1081,261 @@ class _RunsViewState extends State<RunsView>
     }
 
     _isPickingAttachments = true;
-    final pickedPaths = <String>[];
-    String? pickerCacheDir;
-
     try {
-      final List<PlatformFile> files;
-      try {
-        files = await FilePicker.pickFiles();
-      } on Object {
-        if (context.mounted) {
-          _showError(context, '첨부파일을 선택하지 못했습니다.');
-        }
-        return;
-      }
+      String? errorMessage;
+      String? noticeMessage;
+      await _runSerializedPickerOperation(() async {
+        final pickedPaths = <String>[];
+        String? pickerCacheDir;
 
-      if (files.isEmpty) {
-        return;
-      }
+        try {
+          final List<PlatformFile> files;
+          try {
+            files = await FilePicker.pickFiles();
+          } on Object {
+            errorMessage = '첨부파일을 선택하지 못했습니다.';
+            return;
+          }
 
-      for (final file in files) {
-        final extracted = _extractPickedFilePath(file);
-        final path = extracted.path;
-        if (path != null && path.isNotEmpty) {
-          pickedPaths.add(path);
-        }
-      }
+          if (files.isEmpty) {
+            return;
+          }
 
-      if (pickedPaths.isNotEmpty) {
-        pickerCacheDir = await PickerCacheBridge.getPickerCacheDir();
-      }
+          for (final file in files) {
+            final extracted = _extractPickedFilePath(file);
+            final path = extracted.path;
+            if (path != null && path.isNotEmpty) {
+              pickedPaths.add(path);
+            }
+          }
 
-      final currentRunIndex =
-          store.runs.indexWhere((item) => item.id == run.id);
-      if (currentRunIndex == -1) {
-        if (context.mounted) {
-          _showError(context, '첨부파일을 저장하지 못했습니다.');
-        }
-        return;
-      }
-      final currentRun = store.runs[currentRunIndex];
-      final remainingSlots =
-          HanassikStore.maxAttachmentsPerRun - currentRun.attachments.length;
-      if (remainingSlots <= 0) {
-        if (context.mounted) {
-          _showError(
-            context,
-            '첨부파일은 업무당 최대 ${HanassikStore.maxAttachmentsPerRun}개까지 가능합니다.',
-          );
-        }
-        return;
-      }
+          if (pickedPaths.isNotEmpty) {
+            pickerCacheDir = await PickerCacheBridge.getPickerCacheDir();
+          }
 
-      var remainingEncodedBudget = store.remainingAttachmentEncodedBytes;
-      var remainingPayloadBytes = store.remainingRunsPayloadBytes;
-      var remainingImagePixels = HanassikStore.maxImagePixelsPerRun -
-          HanassikStore.runImagePixelCount(currentRun.attachments);
-      final attachments = <WorkAttachment>[];
-      var skippedCount = 0;
-      var hadReadError = false;
-      final enforceAndroidPickerBoundary =
-          !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-      for (final file in files.take(HanassikStore.maxRawAttachmentsPerEntry)) {
-        if (attachments.length >= remainingSlots) {
-          skippedCount++;
-          continue;
-        }
+          final currentRunIndex =
+              store.runs.indexWhere((item) => item.id == run.id);
+          if (currentRunIndex == -1) {
+            errorMessage = '첨부파일을 저장하지 못했습니다.';
+            return;
+          }
+          final currentRun = store.runs[currentRunIndex];
+          final remainingSlots = HanassikStore.maxAttachmentsPerRun -
+              currentRun.attachments.length;
+          if (remainingSlots <= 0) {
+            errorMessage =
+                '첨부파일은 업무당 최대 ${HanassikStore.maxAttachmentsPerRun}개까지 가능합니다.';
+            return;
+          }
 
-        final extracted = _extractPickedFilePath(file);
-        if (extracted.isInvalid) {
-          skippedCount++;
-          continue;
-        }
-        final filePath = extracted.path;
-        if (filePath != null && filePath.isNotEmpty) {
-          if (pickerCacheDir != null) {
-            if (!isFilePathWithinDirectory(pickerCacheDir, filePath)) {
+          var remainingEncodedBudget = store.remainingAttachmentEncodedBytes;
+          var remainingPayloadBytes = store.remainingRunsPayloadBytes;
+          var remainingImagePixels = HanassikStore.maxImagePixelsPerRun -
+              HanassikStore.runImagePixelCount(currentRun.attachments);
+          final attachments = <WorkAttachment>[];
+          var skippedCount = 0;
+          var hadReadError = false;
+          final enforceAndroidPickerBoundary =
+              !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+          for (final file
+              in files.take(HanassikStore.maxRawAttachmentsPerEntry)) {
+            if (attachments.length >= remainingSlots) {
               skippedCount++;
               continue;
             }
-          } else if (enforceAndroidPickerBoundary) {
-            skippedCount++;
-            continue;
-          }
-        }
 
-        final sanitizedName = sanitizeAttachmentFileName(
-          file.name,
-          maxLength: HanassikStore.maxAttachmentNameLength,
-        );
-        if (sanitizedName == null) {
-          skippedCount++;
-          continue;
-        }
+            final extracted = _extractPickedFilePath(file);
+            if (extracted.isInvalid) {
+              skippedCount++;
+              continue;
+            }
+            final filePath = extracted.path;
+            if (filePath != null && filePath.isNotEmpty) {
+              if (pickerCacheDir != null) {
+                var withinCache = false;
+                try {
+                  withinCache = isFilePathWithinDirectory(
+                    pickerCacheDir,
+                    filePath,
+                  );
+                } on Object {
+                  withinCache = false;
+                }
+                if (!withinCache) {
+                  skippedCount++;
+                  continue;
+                }
+              } else if (enforceAndroidPickerBoundary) {
+                skippedCount++;
+                continue;
+              }
+            }
 
-        final attachmentId = HanassikStore.newId();
-        final hasLeadingComma =
-            currentRun.attachments.isNotEmpty || attachments.isNotEmpty;
-        final shellJsonBytes = HanassikStore.utf8ByteLength(
-              jsonEncode(
-                WorkAttachment(
-                  id: attachmentId,
-                  name: sanitizedName,
-                  dataBase64: '',
-                  mimeType: 'application/pdf',
-                ).toJson(),
-              ),
-            ) +
-            (hasLeadingComma ? 1 : 0);
-        final effectiveEncodedBudget = math.min(
-          remainingEncodedBudget,
-          math.max(0, remainingPayloadBytes - shellJsonBytes),
-        );
-        final maxRawBytesByBudget = (effectiveEncodedBudget ~/ 4) * 3;
-        final maxBytesForFile = math.min(
-          HanassikStore.maxAttachmentBytes,
-          maxRawBytesByBudget,
-        );
-        if (maxBytesForFile <= 0) {
-          skippedCount++;
-          continue;
-        }
+            final sanitizedName = sanitizeAttachmentFileName(
+              file.name,
+              maxLength: HanassikStore.maxAttachmentNameLength,
+            );
+            if (sanitizedName == null) {
+              skippedCount++;
+              continue;
+            }
 
-        int? knownLength;
-        try {
-          knownLength = file.lengthSync() ?? await file.length();
-        } on Object {
-          hadReadError = true;
-          skippedCount++;
-          continue;
-        }
-        if (knownLength != null &&
-            (knownLength <= 0 || knownLength > maxBytesForFile)) {
-          skippedCount++;
-          continue;
-        }
-
-        Uint8List? bytes;
-        try {
-          bytes = await readBoundedStream(
-            file.readAsByteStream(),
-            maxBytes: maxBytesForFile,
-          );
-        } on Object {
-          hadReadError = true;
-          bytes = null;
-        }
-        if (bytes == null || bytes.isEmpty) {
-          skippedCount++;
-          continue;
-        }
-
-        final inspection = HanassikStore.inspectImageBytes(bytes);
-        final String? mimeType;
-        if (inspection.isRecognizedImage) {
-          if (!inspection.isValid ||
-              inspection.totalPixels > remainingImagePixels) {
-            skippedCount++;
-            continue;
-          }
-          mimeType = inspection.mimeType;
-        } else {
-          mimeType = HanassikStore.detectNonImageMimeType(sanitizedName, bytes);
-        }
-
-        final encoded = base64Encode(bytes);
-        final candidate = WorkAttachment(
-          id: attachmentId,
-          name: sanitizedName,
-          dataBase64: encoded,
-          mimeType: mimeType,
-        );
-        final addedJsonBytes =
-            HanassikStore.utf8ByteLength(jsonEncode(candidate.toJson())) +
+            final attachmentId = HanassikStore.newId();
+            final hasLeadingComma =
+                currentRun.attachments.isNotEmpty || attachments.isNotEmpty;
+            final shellJsonBytes = HanassikStore.utf8ByteLength(
+                  jsonEncode(
+                    WorkAttachment(
+                      id: attachmentId,
+                      name: sanitizedName,
+                      dataBase64: '',
+                      mimeType: 'application/pdf',
+                    ).toJson(),
+                  ),
+                ) +
                 (hasLeadingComma ? 1 : 0);
-        if (encoded.length > remainingEncodedBudget ||
-            addedJsonBytes > remainingPayloadBytes) {
-          skippedCount++;
-          continue;
+            final effectiveEncodedBudget = math.min(
+              remainingEncodedBudget,
+              math.max(0, remainingPayloadBytes - shellJsonBytes),
+            );
+            final maxRawBytesByBudget = (effectiveEncodedBudget ~/ 4) * 3;
+            final maxBytesForFile = math.min(
+              HanassikStore.maxAttachmentBytes,
+              maxRawBytesByBudget,
+            );
+            if (maxBytesForFile <= 0) {
+              skippedCount++;
+              continue;
+            }
+
+            int? knownLength;
+            try {
+              knownLength = file.lengthSync() ?? await file.length();
+            } on Object {
+              hadReadError = true;
+              skippedCount++;
+              continue;
+            }
+            if (knownLength != null &&
+                (knownLength <= 0 || knownLength > maxBytesForFile)) {
+              skippedCount++;
+              continue;
+            }
+
+            Uint8List? bytes;
+            try {
+              bytes = await readBoundedStream(
+                file.readAsByteStream(),
+                maxBytes: maxBytesForFile,
+              );
+            } on Object {
+              hadReadError = true;
+              bytes = null;
+            }
+            if (bytes == null || bytes.isEmpty) {
+              skippedCount++;
+              continue;
+            }
+
+            final inspection = HanassikStore.inspectImageBytes(bytes);
+            final String? mimeType;
+            if (inspection.isRecognizedImage) {
+              if (!inspection.isValid ||
+                  inspection.totalPixels > remainingImagePixels) {
+                skippedCount++;
+                continue;
+              }
+              mimeType = inspection.mimeType;
+            } else {
+              mimeType =
+                  HanassikStore.detectNonImageMimeType(sanitizedName, bytes);
+            }
+
+            final encoded = base64Encode(bytes);
+            final candidate = WorkAttachment(
+              id: attachmentId,
+              name: sanitizedName,
+              dataBase64: encoded,
+              mimeType: mimeType,
+            );
+            final addedJsonBytes =
+                HanassikStore.utf8ByteLength(jsonEncode(candidate.toJson())) +
+                    (hasLeadingComma ? 1 : 0);
+            if (encoded.length > remainingEncodedBudget ||
+                addedJsonBytes > remainingPayloadBytes) {
+              skippedCount++;
+              continue;
+            }
+
+            remainingEncodedBudget -= encoded.length;
+            remainingPayloadBytes -= addedJsonBytes;
+            if (inspection.isRecognizedImage) {
+              remainingImagePixels -= inspection.totalPixels;
+            }
+
+            attachments.add(candidate);
+          }
+
+          if (files.length > HanassikStore.maxRawAttachmentsPerEntry) {
+            skippedCount +=
+                files.length - HanassikStore.maxRawAttachmentsPerEntry;
+          }
+
+          if (attachments.isEmpty && hadReadError) {
+            errorMessage = '첨부파일을 선택하지 못했습니다.';
+            return;
+          }
+          if (attachments.isEmpty) {
+            if (skippedCount > 0) {
+              errorMessage = '첨부 가능한 파일이 없어 $skippedCount개를 제외했습니다.';
+            }
+            return;
+          }
+          if (!mounted) {
+            return;
+          }
+
+          bool saved;
+          try {
+            saved = await store.addAttachments(run.id, attachments);
+          } on Object {
+            saved = false;
+          }
+          if (!mounted) {
+            return;
+          }
+          if (!saved) {
+            errorMessage = '첨부파일을 저장하지 못했습니다.';
+            return;
+          }
+
+          noticeMessage = skippedCount == 0
+              ? '첨부파일 ${attachments.length}개를 추가했습니다.'
+              : '첨부파일 ${attachments.length}개를 추가하고 $skippedCount개는 제외했습니다.';
+        } finally {
+          await _cleanupPickerTemporaryFiles(
+            pickedPaths: pickedPaths,
+            pickerCacheDir: pickerCacheDir,
+          );
         }
-
-        remainingEncodedBudget -= encoded.length;
-        remainingPayloadBytes -= addedJsonBytes;
-        if (inspection.isRecognizedImage) {
-          remainingImagePixels -= inspection.totalPixels;
+      });
+      if (mounted) {
+        if (errorMessage != null) {
+          _showError(context, errorMessage!);
+        } else if (noticeMessage != null) {
+          _showNotice(context, noticeMessage!);
         }
-
-        attachments.add(candidate);
       }
-
-      if (files.length > HanassikStore.maxRawAttachmentsPerEntry) {
-        skippedCount += files.length - HanassikStore.maxRawAttachmentsPerEntry;
+    } on Object {
+      if (mounted) {
+        _showError(context, '첨부파일을 선택하지 못했습니다.');
       }
-
-      if (attachments.isEmpty && hadReadError) {
-        if (context.mounted) {
-          _showError(context, '첨부파일을 선택하지 못했습니다.');
-        }
-        return;
-      }
-
-      bool saved;
-      try {
-        saved = await store.addAttachments(run.id, attachments);
-      } on Object {
-        saved = false;
-      }
-      if (!context.mounted) {
-        return;
-      }
-      if (!saved) {
-        _showError(context, '첨부파일을 저장하지 못했습니다.');
-        return;
-      }
-
-      final message = skippedCount == 0
-          ? '첨부파일 ${attachments.length}개를 추가했습니다.'
-          : '첨부파일 ${attachments.length}개를 추가하고 $skippedCount개는 제외했습니다.';
-      _showNotice(context, message);
     } finally {
-      try {
-        await _cleanupPickerTemporaryFiles(
-          pickedPaths: pickedPaths,
-          pickerCacheDir: pickerCacheDir,
-        );
-      } finally {
-        _isPickingAttachments = false;
-      }
+      _isPickingAttachments = false;
     }
   }
 
   Future<void> _removeAttachment(
-    BuildContext context,
     WorkRun run,
     WorkAttachment attachment,
   ) async {
@@ -1261,13 +1346,11 @@ class _RunsViewState extends State<RunsView>
 
     try {
       final removed = await store.removeAttachment(run.id, attachment.id);
-      if (removed) {
-        await _clearPickerTemporaryFiles();
-      } else if (context.mounted) {
+      if (!removed && mounted) {
         _showError(context, '첨부파일을 삭제하지 못했습니다.');
       }
     } on Object {
-      if (context.mounted) {
+      if (mounted) {
         _showError(context, '첨부파일을 삭제하지 못했습니다.');
       }
     } finally {
@@ -1472,7 +1555,13 @@ class RunCard extends StatelessWidget {
                         style: _captionStyle(context).copyWith(
                           color: run.priority == RunPriority.urgent &&
                                   !run.isDone
-                              ? _resolved(CupertinoColors.systemRed, context)
+                              ? _resolved(
+                                  const CupertinoDynamicColor.withBrightness(
+                                    color: Color(0xFFC62828),
+                                    darkColor: Color(0xFFFF453A),
+                                  ),
+                                  context,
+                                )
                               : _secondaryLabelColor(context),
                         ),
                       ),
@@ -1658,6 +1747,17 @@ class RunCard extends StatelessWidget {
   }
 }
 
+Widget _formPrefixLabel(String label, {double width = 74}) {
+  return SizedBox(
+    width: width,
+    child: FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: Text(label, maxLines: 1, softWrap: false),
+    ),
+  );
+}
+
 enum _RunAction { waiting, copy, delete }
 
 class _ChecklistRow extends StatelessWidget {
@@ -1691,6 +1791,7 @@ class _ChecklistRow extends StatelessWidget {
                 child: CupertinoCheckbox(
                   value: value,
                   activeColor: _brandColor.resolveFrom(context),
+                  checkColor: _brandContrastingColor.resolveFrom(context),
                   onChanged: (_) {},
                 ),
               ),
@@ -1930,10 +2031,12 @@ class _AttachmentTileState extends State<AttachmentTile> {
             maxLength: HanassikStore.maxAttachmentNameLength,
           ) ??
           'attachment';
-      final savedUri = await FilePicker.saveFile(
-        fileName: safeName,
-        bytes: bytes,
-        mimeType: attachment.mimeType ?? 'application/octet-stream',
+      final savedUri = await _runSerializedPickerOperation(
+        () => FilePicker.saveFile(
+          fileName: safeName,
+          bytes: bytes,
+          mimeType: attachment.mimeType ?? 'application/octet-stream',
+        ),
       );
       if (savedUri != null && context.mounted) {
         _showNotice(context, '첨부파일을 저장했습니다.');
@@ -1979,11 +2082,13 @@ class _AttachmentTileState extends State<AttachmentTile> {
               ),
             ),
     );
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
+    final tileWidth = textScale > 1.3 ? 210.0 : 140.0;
     return Semantics(
       container: true,
       label: '첨부파일 ${attachment.name}',
       child: Container(
-        width: 140,
+        width: tileWidth,
         decoration: BoxDecoration(
           color: _surfaceColor(context),
           border: Border.all(color: _separatorColor(context), width: 0.5),
@@ -2015,9 +2120,8 @@ class _AttachmentTileState extends State<AttachmentTile> {
                         child: _isSaving
                             ? CupertinoActivityIndicator(
                                 radius: 8,
-                                color: CupertinoColors.label.resolveFrom(
-                                  context,
-                                ),
+                                color:
+                                    CupertinoColors.label.resolveFrom(context),
                               )
                             : const Icon(
                                 CupertinoIcons.arrow_down_to_line,
@@ -2413,6 +2517,7 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _titleController;
   late final TextEditingController _noteController;
+  final _scrollController = ScrollController();
   late final TextEditingController _ticketController;
   late final TextEditingController _requesterController;
   late final TextEditingController _assetController;
@@ -2420,6 +2525,7 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
   String? _staffId;
   String? _assetId;
   bool _isSaving = false;
+  bool _didSave = false;
 
   @override
   void initState() {
@@ -2436,6 +2542,7 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
 
   @override
   void dispose() {
+    _scrollController.dispose();
     _titleController.dispose();
     _noteController.dispose();
     _ticketController.dispose();
@@ -2454,178 +2561,177 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
       for (final asset in widget.store.assets)
         asset.id: '${asset.name} · ${asset.tag}',
     };
-    return AnimatedPadding(
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOut,
-      padding: EdgeInsets.only(
-        bottom: MediaQuery.viewInsetsOf(context).bottom,
-      ),
-      child: Form(
-        key: _formKey,
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-          children: [
-            _SheetHeader(title: widget.title),
-            const SizedBox(height: 12),
-            CupertinoFormSection.insetGrouped(
-              margin: EdgeInsets.zero,
-              backgroundColor: const Color(0x00000000),
-              children: [
-                CupertinoTextFormFieldRow(
-                  key: const Key('run_title_field'),
-                  prefix: const SizedBox(
-                    width: 74,
-                    child: Text('업무 제목'),
+    return PopScope(
+      canPop: !_isSaving,
+      child: Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: Form(
+          key: _formKey,
+          child: ListView(
+            controller: _scrollController,
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+            children: [
+              _SheetHeader(title: widget.title, canDismiss: !_isSaving),
+              const SizedBox(height: 12),
+              CupertinoFormSection.insetGrouped(
+                margin: EdgeInsets.zero,
+                backgroundColor: const Color(0x00000000),
+                children: [
+                  CupertinoTextFormFieldRow(
+                    key: const Key('run_title_field'),
+                    prefix: _formPrefixLabel('업무 제목'),
+                    controller: _titleController,
+                    enabled: !_isSaving,
+                    placeholder: '제목 입력',
+                    maxLength: HanassikStore.maxTitleLength,
+                    textInputAction: TextInputAction.next,
+                    validator: (value) {
+                      final text = HanassikStore.trySanitizeText(
+                        value ?? '',
+                        maxLength: HanassikStore.maxTitleLength,
+                      );
+                      if (text == null) {
+                        return '업무 제목은 ${HanassikStore.maxTitleLength}자까지 입력할 수 있습니다.';
+                      }
+                      if (text.isEmpty) {
+                        return '업무 제목을 입력하세요.';
+                      }
+                      return null;
+                    },
                   ),
-                  controller: _titleController,
-                  enabled: !_isSaving,
-                  placeholder: '제목 입력',
-                  maxLength: HanassikStore.maxTitleLength,
-                  textInputAction: TextInputAction.next,
-                  validator: (value) {
-                    final text = HanassikStore.trySanitizeText(
-                      value ?? '',
-                      maxLength: HanassikStore.maxTitleLength,
-                    );
-                    if (text == null) {
-                      return '업무 제목은 ${HanassikStore.maxTitleLength}자까지 입력할 수 있습니다.';
-                    }
-                    if (text.isEmpty) {
-                      return '업무 제목을 입력하세요.';
-                    }
-                    return null;
-                  },
-                ),
-                _metadataField('run_ticket_field', '티켓 번호', _ticketController,
-                    HanassikStore.maxTicketIdLength),
-                _metadataField('run_requester_field', '요청자',
-                    _requesterController, HanassikStore.maxRequesterLength),
-                _metadataField('run_asset_field', '장비', _assetController,
-                    HanassikStore.maxAssetLength),
-                if (staffChoices.isNotEmpty)
-                  _linkField('직원 연결', _staffId, staffChoices, (id) {
-                    _staffId = id;
-                    final person =
-                        id == null ? null : widget.store.staffById(id);
-                    if (person != null) {
-                      _requesterController.text = person.name;
-                    }
-                  }),
-                if (assetChoices.isNotEmpty)
-                  _linkField('자산 연결', _assetId, assetChoices, (id) {
-                    _assetId = id;
-                    final equipment =
-                        id == null ? null : widget.store.assetById(id);
-                    if (equipment != null) {
-                      _assetController.text = equipment.tag;
-                    }
-                  }),
-                CupertinoFormRow(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('우선순위'),
-                      const SizedBox(height: 8),
-                      SizedBox(
-                        width: double.infinity,
-                        child: CupertinoSlidingSegmentedControl<RunPriority>(
-                          key: const Key('run_priority_control'),
-                          groupValue: _priority,
-                          children: {
-                            for (final priority in RunPriority.values)
-                              priority: ConstrainedBox(
-                                constraints:
-                                    const BoxConstraints(minHeight: 48),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 4,
-                                    vertical: 6,
-                                  ),
-                                  child: Center(
-                                    child: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        priority.label,
-                                        maxLines: 1,
-                                        softWrap: false,
-                                        textAlign: TextAlign.center,
+                  _metadataField('run_ticket_field', '티켓 번호', _ticketController,
+                      HanassikStore.maxTicketIdLength),
+                  _metadataField('run_requester_field', '요청자',
+                      _requesterController, HanassikStore.maxRequesterLength),
+                  _metadataField('run_asset_field', '장비', _assetController,
+                      HanassikStore.maxAssetLength),
+                  if (staffChoices.isNotEmpty)
+                    _linkField('직원 연결', _staffId, staffChoices, (id) {
+                      _staffId = id;
+                      final person =
+                          id == null ? null : widget.store.staffById(id);
+                      if (person != null) {
+                        _requesterController.text = person.name;
+                      }
+                    }),
+                  if (assetChoices.isNotEmpty)
+                    _linkField('자산 연결', _assetId, assetChoices, (id) {
+                      _assetId = id;
+                      final equipment =
+                          id == null ? null : widget.store.assetById(id);
+                      if (equipment != null) {
+                        _assetController.text = equipment.tag;
+                      }
+                    }),
+                  CupertinoFormRow(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('우선순위'),
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          width: double.infinity,
+                          child: CupertinoSlidingSegmentedControl<RunPriority>(
+                            key: const Key('run_priority_control'),
+                            groupValue: _priority,
+                            children: {
+                              for (final priority in RunPriority.values)
+                                priority: ConstrainedBox(
+                                  constraints:
+                                      const BoxConstraints(minHeight: 48),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 4,
+                                      vertical: 6,
+                                    ),
+                                    child: Center(
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text(
+                                          priority.label,
+                                          maxLines: 1,
+                                          softWrap: false,
+                                          textAlign: TextAlign.center,
+                                        ),
                                       ),
                                     ),
                                   ),
                                 ),
-                              ),
-                          },
-                          onValueChanged: (priority) {
-                            if (!_isSaving && priority != null) {
-                              setState(() => _priority = priority);
-                            }
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                CupertinoTextFormFieldRow(
-                  key: const Key('run_note_field'),
-                  prefix: const SizedBox(width: 74, child: Text('메모')),
-                  controller: _noteController,
-                  enabled: !_isSaving,
-                  placeholder: '조치 내용, 대기 사유 또는 인수인계 메모',
-                  maxLength: HanassikStore.maxRunNoteLength,
-                  maxLines: 5,
-                  minLines: 3,
-                  textInputAction: TextInputAction.newline,
-                  validator: (value) {
-                    if (HanassikStore.trySanitizeText(
-                          value ?? '',
-                          maxLength: HanassikStore.maxRunNoteLength,
-                          allowNewlines: true,
-                        ) ==
-                        null) {
-                      return '메모는 ${HanassikStore.maxRunNoteLength}자까지 입력할 수 있습니다.';
-                    }
-                    return null;
-                  },
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            CupertinoButton.filled(
-              key: const Key('save_run_details_button'),
-              minimumSize: const Size.square(48),
-              onPressed: _isSaving ? null : _save,
-              child: _isSaving
-                  ? Semantics(
-                      label: widget.savingLabel,
-                      child: CupertinoActivityIndicator(
-                        color: CupertinoColors.label.resolveFrom(context),
-                      ),
-                    )
-                  : Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(widget.actionIcon, size: 18),
-                        const SizedBox(width: 7),
-                        Flexible(
-                          child: Text(
-                            widget.actionLabel,
-                            textAlign: TextAlign.center,
+                            },
+                            onValueChanged: (priority) {
+                              if (!_isSaving && priority != null) {
+                                setState(() => _priority = priority);
+                              }
+                            },
                           ),
                         ),
                       ],
                     ),
-            ),
-            if (_isSaving)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(
-                  widget.savingLabel,
-                  textAlign: TextAlign.center,
-                  style: _captionStyle(context),
-                ),
+                  ),
+                  CupertinoTextFormFieldRow(
+                    key: const Key('run_note_field'),
+                    prefix: _formPrefixLabel('메모'),
+                    controller: _noteController,
+                    enabled: !_isSaving,
+                    placeholder: '조치 내용, 대기 사유 또는 인수인계 메모',
+                    maxLength: HanassikStore.maxRunNoteLength,
+                    maxLines: 5,
+                    minLines: 3,
+                    textInputAction: TextInputAction.newline,
+                    validator: (value) {
+                      if (HanassikStore.trySanitizeText(
+                            value ?? '',
+                            maxLength: HanassikStore.maxRunNoteLength,
+                            allowNewlines: true,
+                          ) ==
+                          null) {
+                        return '메모는 ${HanassikStore.maxRunNoteLength}자까지 입력할 수 있습니다.';
+                      }
+                      return null;
+                    },
+                  ),
+                ],
               ),
-          ],
+              const SizedBox(height: 16),
+              CupertinoButton.filled(
+                key: const Key('save_run_details_button'),
+                minimumSize: const Size.square(48),
+                onPressed: _isSaving ? null : _save,
+                child: _isSaving
+                    ? Semantics(
+                        label: widget.savingLabel,
+                        child: CupertinoActivityIndicator(
+                          color: CupertinoColors.label.resolveFrom(context),
+                        ),
+                      )
+                    : Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(widget.actionIcon, size: 18),
+                          const SizedBox(width: 7),
+                          Flexible(
+                            child: Text(
+                              widget.actionLabel,
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
+              if (_isSaving)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    widget.savingLabel,
+                    textAlign: TextAlign.center,
+                    style: _captionStyle(context),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -2639,7 +2745,7 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
   ) {
     return CupertinoTextFormFieldRow(
       key: Key(key),
-      prefix: SizedBox(width: 74, child: Text(label)),
+      prefix: _formPrefixLabel(label),
       controller: controller,
       enabled: !_isSaving,
       placeholder: '선택 사항',
@@ -2665,7 +2771,7 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
     ValueChanged<String?> update,
   ) {
     return CupertinoFormRow(
-      prefix: SizedBox(width: 74, child: Text(title)),
+      prefix: _formPrefixLabel(title),
       child: CupertinoButton(
         key: ValueKey(title),
         minimumSize: const Size.square(48),
@@ -2692,7 +2798,13 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
   }
 
   Future<void> _save() async {
-    if (_isSaving || !_formKey.currentState!.validate()) {
+    if (_isSaving) {
+      return;
+    }
+    if (!_formKey.currentState!.validate()) {
+      if (_scrollController.hasClients && _scrollController.offset > 0) {
+        _scrollController.jumpTo(0);
+      }
       return;
     }
 
@@ -2720,16 +2832,15 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
       assetId: _assetId,
       priority: _priority,
     );
-    var didPop = false;
     try {
       final saved = await widget.onSave(details);
       if (!mounted) {
         return;
       }
       if (saved) {
+        _didSave = true;
         final route = ModalRoute.of(context);
         if (route != null && route.isCurrent) {
-          didPop = true;
           Navigator.of(context).pop(details);
         }
       } else {
@@ -2744,7 +2855,7 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
         _showError(context, widget.errorMessage);
       }
     } finally {
-      if (mounted && !didPop) {
+      if (mounted && !_didSave) {
         setState(() => _isSaving = false);
       }
     }
@@ -2822,6 +2933,8 @@ class _WorkLinkScreenState extends State<_WorkLinkScreen> {
               child: choices.isEmpty
                   ? const Center(child: Text('검색 결과가 없습니다'))
                   : ListView.builder(
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
                       itemCount: choices.length,
                       itemBuilder: (context, index) {
                         final choice = choices[index];
@@ -2866,6 +2979,7 @@ class _AddTemplateSheetState extends State<AddTemplateSheet> {
   late final List<TextEditingController> _stepControllers;
   final List<TextEditingController> _pendingDisposeControllers = [];
   bool _isSaving = false;
+  bool _didSave = false;
   String? _stepsError;
 
   bool get _isEditing => widget.template != null;
@@ -2905,219 +3019,226 @@ class _AddTemplateSheetState extends State<AddTemplateSheet> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedPadding(
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOut,
-      padding: EdgeInsets.only(
-        bottom: MediaQuery.viewInsetsOf(context).bottom,
-      ),
-      child: Form(
-        key: _formKey,
-        child: CustomScrollView(
-          controller: _scrollController,
-          slivers: [
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-              sliver: SliverToBoxAdapter(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _SheetHeader(
-                      title: _isEditing ? '업무 템플릿 수정' : '업무 템플릿 만들기',
-                    ),
-                    const SizedBox(height: 12),
-                    CupertinoFormSection.insetGrouped(
-                      margin: EdgeInsets.zero,
-                      backgroundColor: const Color(0x00000000),
-                      children: [
-                        CupertinoTextFormFieldRow(
-                          key: const Key('template_title_field'),
-                          prefix: const SizedBox(
-                            width: 94,
-                            child: Text('템플릿 이름'),
+    return PopScope(
+      canPop: !_isSaving,
+      child: Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: Form(
+          key: _formKey,
+          child: CustomScrollView(
+            controller: _scrollController,
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                sliver: SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _SheetHeader(
+                        title: _isEditing ? '업무 템플릿 수정' : '업무 템플릿 만들기',
+                        canDismiss: !_isSaving,
+                      ),
+                      const SizedBox(height: 12),
+                      CupertinoFormSection.insetGrouped(
+                        margin: EdgeInsets.zero,
+                        backgroundColor: const Color(0x00000000),
+                        children: [
+                          CupertinoTextFormFieldRow(
+                            key: const Key('template_title_field'),
+                            prefix: _formPrefixLabel('템플릿 이름', width: 94),
+                            controller: _titleController,
+                            enabled: !_isSaving,
+                            placeholder: '이름 입력',
+                            maxLength: HanassikStore.maxTitleLength,
+                            textInputAction: TextInputAction.next,
+                            validator: (value) {
+                              final text = HanassikStore.trySanitizeText(
+                                value ?? '',
+                                maxLength: HanassikStore.maxTitleLength,
+                              );
+                              if (text == null) {
+                                return '템플릿 이름은 ${HanassikStore.maxTitleLength}자까지 입력할 수 있습니다.';
+                              }
+                              if (text.isEmpty) {
+                                return '템플릿 이름을 입력하세요.';
+                              }
+                              return null;
+                            },
                           ),
-                          controller: _titleController,
-                          enabled: !_isSaving,
-                          placeholder: '이름 입력',
-                          maxLength: HanassikStore.maxTitleLength,
-                          textInputAction: TextInputAction.next,
-                          validator: (value) {
-                            final text = HanassikStore.trySanitizeText(
-                              value ?? '',
-                              maxLength: HanassikStore.maxTitleLength,
-                            );
-                            if (text == null) {
-                              return '템플릿 이름은 ${HanassikStore.maxTitleLength}자까지 입력할 수 있습니다.';
-                            }
-                            if (text.isEmpty) {
-                              return '템플릿 이름을 입력하세요.';
-                            }
-                            return null;
-                          },
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 18),
-                    Text('체크 항목', style: _sectionTitleStyle(context)),
-                    const SizedBox(height: 8),
-                  ],
+                        ],
+                      ),
+                      const SizedBox(height: 18),
+                      Text('체크 항목', style: _sectionTitleStyle(context)),
+                      const SizedBox(height: 8),
+                    ],
+                  ),
                 ),
               ),
-            ),
-            SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              sliver: SliverReorderableList(
-                itemCount: _stepControllers.length,
-                // Keep onReorder for Flutter 3.41 compatibility while CI runs 3.50.
-                // ignore: deprecated_member_use
-                onReorder: (oldIndex, newIndex) {
-                  if (_isSaving) {
-                    return;
-                  }
-                  setState(() {
-                    if (oldIndex < newIndex) {
-                      newIndex -= 1;
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                sliver: SliverReorderableList(
+                  itemCount: _stepControllers.length,
+                  // Keep onReorder for Flutter 3.41 compatibility while CI runs 3.50.
+                  // ignore: deprecated_member_use
+                  onReorder: (oldIndex, newIndex) {
+                    if (_isSaving) {
+                      return;
                     }
-                    final item = _stepControllers.removeAt(oldIndex);
-                    _stepControllers.insert(newIndex, item);
-                  });
-                },
-                proxyDecorator: (child, index, animation) =>
-                    FadeTransition(opacity: animation, child: child),
-                itemBuilder: (context, index) {
-                  final controller = _stepControllers[index];
-                  return Padding(
-                    key: ObjectKey(controller),
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: _CupertinoCard(
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          ReorderableDragStartListener(
-                            index: index,
-                            enabled: !_isSaving,
-                            child: Semantics(
-                              label: '체크 항목 ${index + 1} 순서 이동',
-                              child: const SizedBox(
-                                width: 48,
-                                height: 48,
-                                child: Center(
-                                  child: Icon(
-                                    CupertinoIcons.bars,
-                                    color: CupertinoColors.systemGrey,
-                                    size: 20,
+                    setState(() {
+                      if (oldIndex < newIndex) {
+                        newIndex -= 1;
+                      }
+                      final item = _stepControllers.removeAt(oldIndex);
+                      _stepControllers.insert(newIndex, item);
+                    });
+                  },
+                  proxyDecorator: (child, index, animation) => AnimatedBuilder(
+                    animation: animation,
+                    builder: (context, child) => Transform.scale(
+                      scale: 1.0 + 0.02 * animation.value,
+                      child: child,
+                    ),
+                    child: child,
+                  ),
+                  itemBuilder: (context, index) {
+                    final controller = _stepControllers[index];
+                    return Padding(
+                      key: ObjectKey(controller),
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: _CupertinoCard(
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            ReorderableDragStartListener(
+                              index: index,
+                              enabled: !_isSaving,
+                              child: Semantics(
+                                label: '체크 항목 ${index + 1} 순서 이동',
+                                child: const SizedBox(
+                                  width: 48,
+                                  height: 48,
+                                  child: Center(
+                                    child: Icon(
+                                      CupertinoIcons.bars,
+                                      color: CupertinoColors.systemGrey,
+                                      size: 20,
+                                    ),
                                   ),
                                 ),
                               ),
                             ),
-                          ),
-                          Expanded(
-                            child: CupertinoTextFormFieldRow(
-                              key: ValueKey('template_step_field_$index'),
-                              prefix: Text('${index + 1}.'),
-                              controller: controller,
-                              enabled: !_isSaving,
-                              placeholder: '체크 항목 ${index + 1}',
-                              maxLength: HanassikStore.maxStepLength,
-                              onChanged: (_) => _clearStepsErrorIfNeeded(),
-                              textInputAction:
-                                  index == _stepControllers.length - 1
-                                      ? TextInputAction.done
-                                      : TextInputAction.next,
-                              validator: (value) {
-                                final text = HanassikStore.trySanitizeText(
-                                  value ?? '',
-                                  maxLength: HanassikStore.maxStepLength,
-                                );
-                                if (text == null) {
-                                  return '체크 항목은 ${HanassikStore.maxStepLength}자까지 입력할 수 있습니다.';
-                                }
-                                return null;
-                              },
+                            Expanded(
+                              child: CupertinoTextFormFieldRow(
+                                prefix: Text('${index + 1}.'),
+                                controller: controller,
+                                enabled: !_isSaving,
+                                placeholder: '체크 항목 ${index + 1}',
+                                maxLength: HanassikStore.maxStepLength,
+                                onChanged: (_) => _clearStepsErrorIfNeeded(),
+                                textInputAction:
+                                    index == _stepControllers.length - 1
+                                        ? TextInputAction.done
+                                        : TextInputAction.next,
+                                validator: (value) {
+                                  final text = HanassikStore.trySanitizeText(
+                                    value ?? '',
+                                    maxLength: HanassikStore.maxStepLength,
+                                  );
+                                  if (text == null) {
+                                    return '체크 항목은 ${HanassikStore.maxStepLength}자까지 입력할 수 있습니다.';
+                                  }
+                                  return null;
+                                },
+                              ),
                             ),
-                          ),
-                          if (_stepControllers.length > 1)
-                            _CupertinoIconAction(
-                              key: ValueKey('remove_template_step_$index'),
-                              label: '항목 삭제',
-                              icon: CupertinoIcons.minus_circle,
-                              iconColor: CupertinoColors.systemRed,
-                              onPressed:
-                                  _isSaving || _stepControllers.length <= 1
-                                      ? null
-                                      : () => _removeStep(index),
-                            ),
-                          const SizedBox(width: 4),
-                        ],
+                            if (_stepControllers.length > 1)
+                              _CupertinoIconAction(
+                                key: ValueKey('remove_template_step_$index'),
+                                label: '항목 삭제',
+                                icon: CupertinoIcons.minus_circle,
+                                iconColor: CupertinoColors.systemRed,
+                                onPressed:
+                                    _isSaving || _stepControllers.length <= 1
+                                        ? null
+                                        : () => _removeStep(index),
+                              ),
+                            const SizedBox(width: 4),
+                          ],
+                        ),
                       ),
-                    ),
-                  );
-                },
+                    );
+                  },
+                ),
               ),
-            ),
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
-              sliver: SliverToBoxAdapter(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (_stepsError != null)
-                      Semantics(
-                        liveRegion: true,
-                        child: Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Text(
-                            _stepsError!,
-                            style: _bodyStyle(context).copyWith(
-                              color: _resolved(
-                                CupertinoColors.systemRed,
-                                context,
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                sliver: SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (_stepsError != null)
+                        Semantics(
+                          liveRegion: true,
+                          child: Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Text(
+                              _stepsError!,
+                              style: _bodyStyle(context).copyWith(
+                                color: _resolved(
+                                  const CupertinoDynamicColor.withBrightness(
+                                    color: Color(0xFFC62828),
+                                    darkColor: Color(0xFFFF453A),
+                                  ),
+                                  context,
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    CupertinoButton(
-                      key: const Key('add_template_step_button'),
-                      padding: const EdgeInsets.symmetric(vertical: 10),
-                      minimumSize: const Size.square(48),
-                      onPressed: _isSaving ||
-                              _stepControllers.length >=
-                                  HanassikStore.maxStepsPerTemplate
-                          ? null
-                          : _addStep,
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(CupertinoIcons.add_circled, size: 19),
-                          SizedBox(width: 6),
-                          Text('항목 추가'),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    SizedBox(
-                      width: double.infinity,
-                      child: CupertinoButton.filled(
-                        key: const Key('save_template_button'),
+                      CupertinoButton(
+                        key: const Key('add_template_step_button'),
+                        padding: const EdgeInsets.symmetric(vertical: 10),
                         minimumSize: const Size.square(48),
-                        onPressed: _isSaving ? null : _save,
-                        child: _isSaving
-                            ? Semantics(
-                                label: _isEditing ? '수정 중' : '저장 중',
-                                child: CupertinoActivityIndicator(
-                                  color: CupertinoColors.label
-                                      .resolveFrom(context),
-                                ),
-                              )
-                            : Text(_saveButtonLabel),
+                        onPressed: _isSaving ||
+                                _stepControllers.length >=
+                                    HanassikStore.maxStepsPerTemplate
+                            ? null
+                            : _addStep,
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(CupertinoIcons.add_circled, size: 19),
+                            SizedBox(width: 6),
+                            Text('항목 추가'),
+                          ],
+                        ),
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        child: CupertinoButton.filled(
+                          key: const Key('save_template_button'),
+                          minimumSize: const Size.square(48),
+                          onPressed: _isSaving ? null : _save,
+                          child: _isSaving
+                              ? Semantics(
+                                  label: _isEditing ? '수정 중' : '저장 중',
+                                  child: CupertinoActivityIndicator(
+                                    color: CupertinoColors.label
+                                        .resolveFrom(context),
+                                  ),
+                                )
+                              : Text(_saveButtonLabel),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -3184,7 +3305,6 @@ class _AddTemplateSheetState extends State<AddTemplateSheet> {
       _stepsError = null;
     });
 
-    var didPop = false;
     try {
       final saved = _isEditing
           ? await widget.store.updateTemplate(
@@ -3199,10 +3319,10 @@ class _AddTemplateSheetState extends State<AddTemplateSheet> {
         );
       }
 
+      _didSave = true;
       if (mounted) {
         final route = ModalRoute.of(context);
         if (route != null && route.isCurrent) {
-          didPop = true;
           Navigator.of(context).pop();
         }
       }
@@ -3213,7 +3333,7 @@ class _AddTemplateSheetState extends State<AddTemplateSheet> {
         _showError(context, '템플릿을 저장하지 못했습니다.');
       }
     } finally {
-      if (mounted && !didPop) {
+      if (mounted && !_didSave) {
         setState(() => _isSaving = false);
       }
     }
@@ -3259,12 +3379,19 @@ class _AddTemplateSheetState extends State<AddTemplateSheet> {
       return;
     }
 
-    final hasStep = _stepControllers.any(
-      (controller) => HanassikStore.sanitizeSingleLineText(
+    var hasStep = false;
+    for (final controller in _stepControllers) {
+      final sanitized = HanassikStore.trySanitizeText(
         controller.text,
         maxLength: HanassikStore.maxStepLength,
-      ).isNotEmpty,
-    );
+      );
+      if (sanitized == null) {
+        return;
+      }
+      if (sanitized.isNotEmpty) {
+        hasStep = true;
+      }
+    }
     if (!hasStep) {
       return;
     }
@@ -3480,9 +3607,13 @@ class _CupertinoDivider extends StatelessWidget {
 }
 
 class _SheetHeader extends StatelessWidget {
-  const _SheetHeader({required this.title});
+  const _SheetHeader({
+    required this.title,
+    this.canDismiss = true,
+  });
 
   final String title;
+  final bool canDismiss;
 
   @override
   Widget build(BuildContext context) {
@@ -3503,7 +3634,8 @@ class _SheetHeader extends StatelessWidget {
             CupertinoButton(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
               minimumSize: const Size.square(48),
-              onPressed: () => Navigator.of(context).maybePop(),
+              onPressed:
+                  canDismiss ? () => Navigator.of(context).maybePop() : null,
               child: const Text('취소'),
             ),
           ],
@@ -3582,7 +3714,9 @@ class _NoticeHostState extends State<_NoticeHost> {
             Positioned(
               left: 16,
               right: 16,
-              bottom: MediaQuery.paddingOf(context).bottom + 16,
+              bottom: MediaQuery.viewInsetsOf(context).bottom +
+                  MediaQuery.paddingOf(context).bottom +
+                  16,
               child: IgnorePointer(
                 child: Semantics(
                   liveRegion: true,
@@ -3799,6 +3933,39 @@ String _formatDateTime(DateTime timestamp) {
   }
 }
 
+bool _pickerOperationActive = false;
+final List<Completer<void>> _pickerOperationWaiters = <Completer<void>>[];
+
+@visibleForTesting
+void resetPickerOperationQueueForTests() {
+  _pickerOperationActive = false;
+  for (final waiter in _pickerOperationWaiters) {
+    if (!waiter.isCompleted) {
+      waiter.complete();
+    }
+  }
+  _pickerOperationWaiters.clear();
+}
+
+Future<T> _runSerializedPickerOperation<T>(
+  Future<T> Function() action,
+) async {
+  while (_pickerOperationActive) {
+    final waiter = Completer<void>();
+    _pickerOperationWaiters.add(waiter);
+    await waiter.future;
+  }
+  _pickerOperationActive = true;
+  try {
+    return await action();
+  } finally {
+    _pickerOperationActive = false;
+    while (_pickerOperationWaiters.isNotEmpty) {
+      _pickerOperationWaiters.removeAt(0).complete();
+    }
+  }
+}
+
 Future<void> _cleanupPickerTemporaryFiles({
   required List<String> pickedPaths,
   required String? pickerCacheDir,
@@ -3831,26 +3998,6 @@ Future<void> _cleanupPickerTemporaryFiles({
   }
 
   if (pickerCacheDir != null || !platformCleared) {
-    try {
-      await PickerCacheBridge.clearPickerCache();
-    } on Object {
-      // The operating system can still evict the temporary cache.
-    }
-  }
-}
-
-Future<void> _clearPickerTemporaryFiles() async {
-  if (kIsWeb ||
-      (defaultTargetPlatform != TargetPlatform.android &&
-          defaultTargetPlatform != TargetPlatform.iOS)) {
-    return;
-  }
-  try {
-    await FilePicker.clearTemporaryFiles();
-  } on Object {
-    // The operating system can still evict the temporary cache.
-  }
-  if (defaultTargetPlatform == TargetPlatform.android) {
     try {
       await PickerCacheBridge.clearPickerCache();
     } on Object {

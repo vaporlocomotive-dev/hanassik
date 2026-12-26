@@ -375,7 +375,7 @@ class WorkRun {
     final isDone = steps.isNotEmpty && checked.every((item) => item);
     if (!isDone) {
       endedAt = null;
-    } else if (endedAt != null && endedAt.isBefore(startedAt)) {
+    } else if (endedAt == null || endedAt.isBefore(startedAt)) {
       endedAt = startedAt;
     }
 

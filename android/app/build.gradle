@@ -34,10 +34,10 @@ android {
     signingConfigs {
         release {
             if (hasReleaseSigning) {
-                storeFile file(signingProperties["storeFile"])
-                storePassword signingProperties["storePassword"]
-                keyAlias signingProperties["keyAlias"]
-                keyPassword signingProperties["keyPassword"]
+                storeFile file(signingProperties["storeFile"].trim())
+                storePassword signingProperties["storePassword"].trim()
+                keyAlias signingProperties["keyAlias"].trim()
+                keyPassword signingProperties["keyPassword"].trim()
             }
         }
     }

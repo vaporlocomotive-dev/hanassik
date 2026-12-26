@@ -3872,6 +3872,562 @@ void main() {
     );
     expect(restored.runs.single.id, 'run-clock-skew');
   });
+
+  test(
+      'importBackup accepts genuine legacy HEIC attachments while rejecting spoofed HEIC',
+      () async {
+    final genuineHeic = _minimalIsoBmffHeic(
+      majorBrand: 'heic',
+      compatibleBrands: const ['mif1'],
+    );
+    Map<String, dynamic> buildBackup(
+      String runId,
+      List<Map<String, dynamic>> attachments,
+    ) =>
+        {
+          'format': 'hanassik',
+          'version': 2,
+          'templates': <Object>[],
+          'runs': [
+            {
+              'id': runId,
+              'title': '레거시 HEIC 가져오기',
+              'templateTitle': '레거시 HEIC 가져오기',
+              'note': '',
+              'steps': ['확인'],
+              'checked': [false],
+              'startedAt': '2026-06-24T00:00:00.000Z',
+              'attachments': attachments,
+            },
+          ],
+          'operations': {
+            'staff': <Object>[],
+            'assets': <Object>[],
+            'events': <Object>[],
+          },
+        };
+
+    final validTarget = await HanassikStore.load();
+    expect(
+      await validTarget.importBackup(utf8.encode(jsonEncode(buildBackup(
+        'heic-import-run',
+        [
+          {
+            'id': 'legacy-heic',
+            'name': 'photo.heic',
+            'dataBase64': base64Encode(genuineHeic),
+            'mimeType': 'image/heic',
+          },
+        ],
+      )))),
+      (templates: 0, runs: 1, staff: 0, assets: 0),
+    );
+    expect(validTarget.runs.single.attachments.single.id, 'legacy-heic');
+    expect(validTarget.runs.single.attachments.single.mimeType, isNull);
+    final reloaded = await HanassikStore.load();
+    expect(reloaded.recoveredFromStorage, isFalse);
+    expect(reloaded.runs.single.attachments.single.mimeType, isNull);
+
+    SharedPreferences.setMockInitialValues({});
+    final spoofedTarget = await HanassikStore.load();
+    await expectLater(
+      spoofedTarget.importBackup(utf8.encode(jsonEncode(buildBackup(
+        'spoof-heic-run',
+        [
+          {
+            'id': 'spoof-heic',
+            'name': 'fake.heic',
+            'dataBase64': base64Encode(utf8.encode('not-heic-payload')),
+            'mimeType': 'image/heic',
+          },
+        ],
+      )))),
+      throwsFormatException,
+    );
+    expect(spoofedTarget.runs, isEmpty);
+  });
+
+  test(
+      'importBackup merges new events for existing assets and rejects conflicting or mismatched run links',
+      () async {
+    final store = await HanassikStore.load();
+    final staff = await store.saveStaff(code: 'E-MERGE', name: '담당자');
+    final asset = await store.saveAsset(tag: 'PC-MERGE', name: '자산');
+    final otherAsset = await store.saveAsset(tag: 'PC-MERGE-2', name: '다른 자산');
+    await store.startRun(
+      WorkTemplate(id: 'merge-run', title: '자산 점검', steps: ['확인']),
+      assetId: asset.id,
+    );
+    final run = store.runs.single;
+    final existingEvent = store.assetEvents
+        .firstWhere((event) => event.assetId == asset.id)
+        .toJson();
+    final newEvent = {
+      'id': 'ev-merged-existing-asset',
+      'assetId': asset.id,
+      'staffId': staff.id,
+      'runId': run.id,
+      'kind': 'assigned',
+      'at': '2026-06-24T00:00:00.000Z',
+      'note': '백업에서 복구한 이력',
+    };
+    Map<String, dynamic> buildBackup({
+      List<Map<String, dynamic>> events = const [],
+      List<Map<String, dynamic>> assets = const [],
+    }) =>
+        {
+          'format': 'hanassik',
+          'version': 2,
+          'templates': <Object>[],
+          'runs': [run.toJson()],
+          'operations': {
+            'staff': [staff.toJson()],
+            'assets':
+                assets.isEmpty ? [asset.toJson(), otherAsset.toJson()] : assets,
+            'events': events,
+          },
+        };
+
+    expect(
+      await store.importBackup(utf8.encode(jsonEncode(buildBackup(
+        events: [existingEvent, newEvent],
+      )))),
+      (templates: 0, runs: 0, staff: 0, assets: 0),
+    );
+    expect(
+      store.assetEvents.map((event) => event.id),
+      contains('ev-merged-existing-asset'),
+    );
+
+    final savedPrefs = await SharedPreferences.getInstance();
+    final reloaded = await HanassikStore.load();
+    expect(
+      reloaded.assetEvents.map((event) => event.id),
+      contains('ev-merged-existing-asset'),
+    );
+    expect(
+      savedPrefs.getString(_operationsKey),
+      contains('ev-merged-existing-asset'),
+    );
+
+    final conflictEvent = {
+      ...newEvent,
+      'note': '같은 ID 다른 내용',
+    };
+    await expectLater(
+      store.importBackup(utf8.encode(jsonEncode(buildBackup(
+        events: [conflictEvent],
+      )))),
+      throwsA(isA<OperationsException>()),
+    );
+
+    final danglingEvent = {
+      'id': 'ev-dangling-run-link',
+      'assetId': asset.id,
+      'staffId': null,
+      'runId': 'missing-run',
+      'kind': 'assigned',
+      'at': '2026-06-24T00:00:01.000Z',
+      'note': '',
+    };
+    await expectLater(
+      store.importBackup(utf8.encode(jsonEncode(buildBackup(
+        events: [danglingEvent],
+      )))),
+      throwsFormatException,
+    );
+
+    final mismatchedEvent = {
+      'id': 'ev-mismatched-run-link',
+      'assetId': otherAsset.id,
+      'staffId': null,
+      'runId': run.id,
+      'kind': 'assigned',
+      'at': '2026-06-24T00:00:02.000Z',
+      'note': '',
+    };
+    await expectLater(
+      store.importBackup(utf8.encode(jsonEncode(buildBackup(
+        events: [mismatchedEvent],
+      )))),
+      throwsFormatException,
+    );
+    expect(
+      store.assetEvents.map((event) => event.id),
+      isNot(contains('ev-dangling-run-link')),
+    );
+    expect(
+      store.assetEvents.map((event) => event.id),
+      isNot(contains('ev-mismatched-run-link')),
+    );
+  });
+
+  test(
+      'load clears dangling or mismatched asset event run links and persists recovery',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': true,
+      _templatesKey: '[]',
+      _runsKey: jsonEncode([
+        {
+          'id': 'run-1',
+          'title': '점검 업무',
+          'templateTitle': '점검 업무',
+          'note': '',
+          'steps': ['확인'],
+          'checked': [false],
+          'startedAt': '2026-06-24T00:00:00.000Z',
+          'assetId': 'asset-1',
+        },
+      ]),
+      _operationsKey: jsonEncode({
+        'staff': <Object>[],
+        'assets': [
+          {
+            'id': 'asset-1',
+            'tag': 'A-1',
+            'name': '자산 1',
+            'serial': '',
+            'note': '',
+            'condition': 'available',
+            'assignedStaffId': null,
+          },
+          {
+            'id': 'asset-2',
+            'tag': 'A-2',
+            'name': '자산 2',
+            'serial': '',
+            'note': '',
+            'condition': 'available',
+            'assignedStaffId': null,
+          },
+        ],
+        'events': [
+          {
+            'id': 'ev-valid',
+            'assetId': 'asset-1',
+            'staffId': null,
+            'runId': 'run-1',
+            'kind': 'registered',
+            'at': '2026-06-24T00:00:00.000Z',
+            'note': '',
+          },
+          {
+            'id': 'ev-missing-run',
+            'assetId': 'asset-1',
+            'staffId': null,
+            'runId': 'missing-run',
+            'kind': 'assigned',
+            'at': '2026-06-24T00:00:01.000Z',
+            'note': '',
+          },
+          {
+            'id': 'ev-mismatched-run',
+            'assetId': 'asset-2',
+            'staffId': null,
+            'runId': 'run-1',
+            'kind': 'assigned',
+            'at': '2026-06-24T00:00:02.000Z',
+            'note': '',
+          },
+        ],
+      }),
+    });
+
+    final store = await HanassikStore.load();
+    expect(store.recoveredFromStorage, isTrue);
+    expect(
+      store.assetEvents.map((event) => event.runId),
+      ['run-1', null, null],
+    );
+    final preferences = await SharedPreferences.getInstance();
+    final saved = jsonDecode(preferences.getString(_operationsKey)!)
+        as Map<String, dynamic>;
+    final savedEvents = saved['events'] as List<dynamic>;
+    expect(
+      savedEvents
+          .map((event) => (event as Map<String, dynamic>)['runId'])
+          .toList(),
+      ['run-1', null, null],
+    );
+
+    final reloaded = await HanassikStore.load();
+    expect(reloaded.recoveredFromStorage, isFalse);
+    expect(
+      reloaded.assetEvents.map((event) => event.runId),
+      ['run-1', null, null],
+    );
+  });
+
+  test('load repairs completed runs missing endedAt to startedAt', () async {
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': true,
+      _templatesKey: '[]',
+      _runsKey: jsonEncode([
+        {
+          'id': 'done-missing-ended',
+          'title': '종료 시각 없는 완료 업무',
+          'templateTitle': '종료 시각 없는 완료 업무',
+          'note': '',
+          'steps': ['확인'],
+          'checked': [true],
+          'startedAt': '2026-06-24T10:00:00.000Z',
+        },
+      ]),
+    });
+
+    final store = await HanassikStore.load();
+    expect(store.recoveredFromStorage, isTrue);
+    expect(store.runs.single.isDone, isTrue);
+    expect(
+      store.runs.single.endedAt,
+      DateTime.parse('2026-06-24T10:00:00.000Z'),
+    );
+
+    final reloaded = await HanassikStore.load();
+    expect(reloaded.recoveredFromStorage, isFalse);
+    expect(
+      reloaded.runs.single.endedAt,
+      DateTime.parse('2026-06-24T10:00:00.000Z'),
+    );
+
+    final parsed = WorkRun.fromJson({
+      'id': 'parsed-done',
+      'templateTitle': '직접 파싱',
+      'steps': ['확인'],
+      'checked': [true],
+      'startedAt': '2026-06-24T10:00:00.000Z',
+    });
+    expect(parsed.endedAt, DateTime.parse('2026-06-24T10:00:00.000Z'));
+  });
+
+  test(
+      'updateRunDetails, deleteRun, and deleteCompletedRuns clear stale AssetEvent.runId links and preserve backup round-trip',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+
+    final staff = await store.saveStaff(
+      code: 'IT-501',
+      name: '김연결',
+    );
+    final assetA = await store.saveAsset(tag: 'NB-501', name: '노트북 A');
+    final assetB = await store.saveAsset(tag: 'NB-502', name: '노트북 B');
+    final template = WorkTemplate(
+      id: 't-link-clean',
+      title: '자산 점검',
+      steps: ['확인'],
+    );
+
+    // 1. updateRunDetails changing assetId clears mismatched event.runId
+    await store.startRun(template, title: '업무 1', assetId: assetA.id);
+    final run1 = store.runs.first;
+    await store.assignAsset(assetA.id, staff.id, runId: run1.id);
+    expect(
+      store.assetEvents.where((e) => e.runId == run1.id),
+      hasLength(1),
+    );
+
+    await store.updateRunDetails(
+      run1.id,
+      title: run1.title,
+      note: '',
+      assetId: assetB.id,
+    );
+    expect(store.assetEvents.where((e) => e.runId == run1.id), isEmpty);
+
+    // 2. deleteRun clears deleted run's event.runId
+    await store.startRun(template, title: '업무 2', assetId: assetA.id);
+    final run2 = store.runs.first;
+    await store.checkInAsset(assetA.id, runId: run2.id);
+    expect(
+      store.assetEvents.where((e) => e.runId == run2.id),
+      hasLength(1),
+    );
+    expect(await store.deleteRun(run2.id), isTrue);
+    expect(store.assetEvents.where((e) => e.runId == run2.id), isEmpty);
+
+    // 3. deleteCompletedRuns clears completed run's event.runId
+    await store.startRun(template, title: '업무 3', assetId: assetA.id);
+    final run3 = store.runs.first;
+    await store.finishInspection(assetA.id, runId: run3.id);
+    await store.toggleStep(run3.id, 0, true);
+    expect(await store.deleteCompletedRuns(), 1);
+    expect(store.assetEvents.where((e) => e.runId == run3.id), isEmpty);
+
+    // 4. Reload must not report false corruption, and backup must round-trip.
+    final reloaded = await HanassikStore.load();
+    addTearDown(reloaded.dispose);
+    expect(reloaded.recoveredFromStorage, isFalse);
+
+    final backupBytes = reloaded.exportBackup();
+    SharedPreferences.setMockInitialValues({});
+    final restored = await HanassikStore.load();
+    addTearDown(restored.dispose);
+    final imported = await restored.importBackup(backupBytes);
+    expect(imported.assets, 2);
+    expect(imported.staff, 1);
+  });
+
+  test(
+      'load compacts operations instead of throwing when repairing dangling runId expands payload past total budget',
+      () async {
+    final minimalOps = jsonEncode({
+      'staff': [
+        for (var i = 0; i < 8; i++)
+          {
+            'id': 's$i',
+            'code': 'E$i',
+            'name': '직원$i',
+          },
+      ],
+      'assets': [
+        {
+          'id': 'a0',
+          'tag': 'NB-0',
+          'name': '노트북',
+        },
+      ],
+      'events': [
+        for (var i = 0; i < 4; i++)
+          {
+            'id': 'e$i',
+            'assetId': 'a0',
+            'runId': 'r',
+            'kind': 'registered',
+            'at': '2026-06-24T00:00:00.000Z',
+          },
+      ],
+    });
+    final templatesRaw = '[]';
+    final runsRaw = '[]';
+    // Budget fits the raw compact JSON with omitted default keys, but NOT the
+    // expanded re-serialized JSON emitted after _repairWorkLinks() clears runId.
+    final rawTotalBytes = HanassikStore.utf8ByteLength(minimalOps) +
+        HanassikStore.utf8ByteLength(templatesRaw) +
+        HanassikStore.utf8ByteLength(runsRaw);
+    SharedPreferences.setMockInitialValues({
+      'hanassik.hasSeededDefaults': true,
+      _templatesKey: templatesRaw,
+      _runsKey: runsRaw,
+      _operationsKey: minimalOps,
+    });
+
+    final store = await HanassikStore.load(
+      maxTotalStorageBytes: rawTotalBytes + 20,
+    );
+    addTearDown(store.dispose);
+    expect(store.recoveredFromStorage, isTrue);
+    expect(store.assetEvents.every((event) => event.runId == null), isTrue);
+
+    final reloaded = await HanassikStore.load(
+      maxTotalStorageBytes: rawTotalBytes + 20,
+    );
+    addTearDown(reloaded.dispose);
+    expect(reloaded.recoveredFromStorage, isFalse);
+  });
+
+  test(
+      'inspectImageBytes parses PNG post-IDAT eXIf orientation, WebP RIFF/chunk bounds, and JPEG marker cap',
+      () {
+    // 1. PNG with post-IDAT eXIf orientation 6 (90 deg rotation swaps display dimensions)
+    final tiffOrient6 = _buildTiffOrientation(6, endian: Endian.little);
+    Uint8List pngChunk(String type, List<int> payload) {
+      final header = ByteData(8)
+        ..setUint32(0, payload.length, Endian.big)
+        ..setUint32(
+          4,
+          (type.codeUnitAt(0) << 24) |
+              (type.codeUnitAt(1) << 16) |
+              (type.codeUnitAt(2) << 8) |
+              type.codeUnitAt(3),
+          Endian.big,
+        );
+      return Uint8List.fromList([
+        ...header.buffer.asUint8List(),
+        ...payload,
+        0,
+        0,
+        0,
+        0,
+      ]);
+    }
+
+    final ihdrData = ByteData(13)
+      ..setUint32(0, 640, Endian.big)
+      ..setUint32(4, 480, Endian.big)
+      ..setUint8(8, 8)
+      ..setUint8(9, 2);
+    final pngWithPostIdatExif = Uint8List.fromList([
+      0x89,
+      0x50,
+      0x4E,
+      0x47,
+      0x0D,
+      0x0A,
+      0x1A,
+      0x0A,
+      ...pngChunk('IHDR', ihdrData.buffer.asUint8List()),
+      ...pngChunk(
+          'IDAT', const [0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]),
+      ...pngChunk('eXIf', tiffOrient6),
+      ...pngChunk('IEND', const []),
+    ]);
+    final pngInfo = HanassikStore.inspectImageBytes(pngWithPostIdatExif);
+    expect(pngInfo.isValid, isTrue);
+    expect(pngInfo.mimeType, 'image/png');
+    expect(pngInfo.width, 640);
+    expect(pngInfo.height, 480);
+    expect(pngInfo.swapsDisplayDimensions, isTrue);
+    expect(pngInfo.displayWidth, 480);
+    expect(pngInfo.displayHeight, 640);
+
+    // 2. WebP with forged RIFF length or bad VP8L chunkSize must fail closed
+    final vp8lPayload = ByteData(5)
+      ..setUint8(0, 0x2F)
+      ..setUint32(1, 0, Endian.little);
+    final badRiffWebp = (BytesBuilder()
+          ..add(ascii.encode('RIFF'))
+          ..add((ByteData(4)..setUint32(0, 9999, Endian.little))
+              .buffer
+              .asUint8List())
+          ..add(ascii.encode('WEBP'))
+          ..add(ascii.encode('VP8L'))
+          ..add((ByteData(4)..setUint32(0, 5, Endian.little))
+              .buffer
+              .asUint8List())
+          ..add(vp8lPayload.buffer.asUint8List()))
+        .takeBytes();
+    expect(HanassikStore.inspectImageBytes(badRiffWebp).isValid, isFalse);
+
+    final badChunkWebp = (BytesBuilder()
+          ..add(ascii.encode('RIFF'))
+          ..add((ByteData(4)..setUint32(0, 17, Endian.little))
+              .buffer
+              .asUint8List())
+          ..add(ascii.encode('WEBP'))
+          ..add(ascii.encode('VP8L'))
+          ..add((ByteData(4)..setUint32(0, 999, Endian.little))
+              .buffer
+              .asUint8List())
+          ..add(vp8lPayload.buffer.asUint8List()))
+        .takeBytes();
+    expect(HanassikStore.inspectImageBytes(badChunkWebp).isValid, isFalse);
+
+    // 3. JPEG exceeding 512 markers before SOS/EOI must fail closed
+    final baseJpeg = _minimalJpeg(100, 100);
+    final paddedJpeg = BytesBuilder()
+      ..add(baseJpeg.sublist(0, baseJpeg.length - 2));
+    for (var i = 0; i < 515; i++) {
+      paddedJpeg.add(const [0xFF, 0xFE, 0x00, 0x02]); // empty COM marker
+    }
+    paddedJpeg.add(const [0xFF, 0xD9]);
+    expect(
+      HanassikStore.inspectImageBytes(paddedJpeg.takeBytes()).isValid,
+      isFalse,
+    );
+  });
 }
 
 class _SpySharedPreferences implements SharedPreferences {

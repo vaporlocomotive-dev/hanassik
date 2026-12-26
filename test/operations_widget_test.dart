@@ -3,6 +3,7 @@ import 'dart:convert';
 
 // ignore: deprecated_member_use
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hanassik/hanassik_store.dart';
 import 'package:hanassik/operations_models.dart';
@@ -489,6 +490,8 @@ void main() {
     // Tapping selector rows while save is pending must not open an action sheet
     // that would prevent the editor route from popping when save completes.
     for (final label in const ['근무 형태 · 출근', '재직 상태 · 재직']) {
+      await tester.ensureVisible(find.text(label));
+      await tester.pump();
       final row = find.ancestor(
         of: find.text(label),
         matching: find.byType(CupertinoListTile),
@@ -507,17 +510,11 @@ void main() {
       expect(chevron, findsOneWidget);
       expect(opacity, findsOneWidget);
       expect(tester.widget<Opacity>(opacity).opacity, 0.4);
+
+      await tester.tap(find.text(label));
+      await tester.pump();
+      expect(find.byType(CupertinoActionSheet), findsNothing);
     }
-
-    await tester.tap(find.text('근무 형태 · 출근'));
-    await tester.pump();
-    expect(find.byType(CupertinoActionSheet), findsNothing);
-
-    await tester.ensureVisible(find.text('재직 상태 · 재직'));
-    await tester.pump();
-    await tester.tap(find.text('재직 상태 · 재직'));
-    await tester.pump();
-    expect(find.byType(CupertinoActionSheet), findsNothing);
 
     completer.complete();
     await tester.pumpAndSettle();
@@ -688,6 +685,7 @@ void main() {
 
     await _tap(tester, find.text('직원 등록'));
 
+    // BiDi / control-only mandatory fields must fail inline validation.
     await _enterText(tester, _field('code'), '\u200E\u202E   ');
     await _enterText(tester, _field('name'), '\u200E\u202E   ');
     await _tap(tester, find.widgetWithText(CupertinoButton, '저장'));
@@ -696,6 +694,8 @@ void main() {
     expect(find.text('이름을(를) 입력해 주세요.'), findsOneWidget);
     expect(store.staff, isEmpty);
 
+    // Surrogate-pair overflow matches maxLength in grapheme clusters but
+    // exceeds UTF-16 code unit limits.
     final overCode = '${'a' * (HanassikStore.maxStaffCodeLength - 1)}😀';
     final overName = '${'a' * (HanassikStore.maxStaffNameLength - 1)}😀';
     expect(overCode.length, HanassikStore.maxStaffCodeLength + 1);
@@ -752,10 +752,13 @@ void main() {
 
     await _tap(tester, find.text('직원 등록'));
     expect(tester.takeException(), isNull);
+    expect(_field('code'), findsOneWidget);
+    expect(_field('name'), findsOneWidget);
     expect(
       find.widgetWithText(CupertinoNavigationBar, '직원 등록'),
       findsOneWidget,
     );
+
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
@@ -766,6 +769,8 @@ void main() {
 
     await _tap(tester, find.text('자산 등록'));
     expect(tester.takeException(), isNull);
+    expect(_field('tag'), findsOneWidget);
+    expect(_field('name'), findsOneWidget);
     expect(
       find.widgetWithText(CupertinoNavigationBar, '자산 등록'),
       findsOneWidget,
@@ -773,6 +778,100 @@ void main() {
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'record editor save button uses contrasting label colors in light and dark mode',
+      (tester) async {
+    for (final brightness in const [Brightness.light, Brightness.dark]) {
+      SharedPreferences.setMockInitialValues({});
+      final store = await HanassikStore.load();
+      addTearDown(store.dispose);
+
+      await tester.pumpWidget(CupertinoApp(
+        key: ValueKey('record_save_${brightness.name}'),
+        theme: CupertinoThemeData(
+          brightness: brightness,
+          primaryColor: const CupertinoDynamicColor.withBrightness(
+            color: Color(0xFF2F6B4F),
+            darkColor: Color(0xFF78CDA2),
+          ),
+          primaryContrastingColor: const CupertinoDynamicColor.withBrightness(
+            color: CupertinoColors.white,
+            darkColor: Color(0xFF0D100E),
+          ),
+        ),
+        home: CupertinoPageScaffold(
+          child: SafeArea(
+            child: OperationsView(
+              store: store,
+              onStartWork: (_, {staffId, assetId}) {},
+              onShowWork: ({staffId, assetId}) {},
+            ),
+          ),
+        ),
+      ));
+
+      await _tap(tester, find.text('직원 등록'));
+      final label = find.text('저장');
+      expect(label, findsOneWidget);
+      final paragraph = tester.renderObject<RenderParagraph>(label);
+      expect(
+        paragraph.text.style?.color?.toARGB32(),
+        brightness == Brightness.dark ? 0xFF0D100E : 0xFFFFFFFF,
+      );
+      final button = tester.widget<CupertinoButton>(
+        find.ancestor(of: label, matching: find.byType(CupertinoButton)).first,
+      );
+      expect(button.color, isNull);
+    }
+  });
+
+  testWidgets(
+      'destructive retire button resolves contrasting foreground color in light and dark mode',
+      (tester) async {
+    for (final brightness in const [Brightness.light, Brightness.dark]) {
+      SharedPreferences.setMockInitialValues({});
+      final store = await HanassikStore.load();
+      addTearDown(store.dispose);
+      await store.saveAsset(tag: 'NB-777', name: '폐기 테스트 노트북');
+
+      await tester.pumpWidget(CupertinoApp(
+        key: ValueKey('retire_contrast_${brightness.name}'),
+        theme: CupertinoThemeData(
+          brightness: brightness,
+          primaryColor: const CupertinoDynamicColor.withBrightness(
+            color: Color(0xFF2F6B4F),
+            darkColor: Color(0xFF78CDA2),
+          ),
+          primaryContrastingColor: const CupertinoDynamicColor.withBrightness(
+            color: CupertinoColors.white,
+            darkColor: Color(0xFF0D100E),
+          ),
+        ),
+        home: CupertinoPageScaffold(
+          child: SafeArea(
+            child: OperationsView(
+              store: store,
+              onStartWork: (_, {staffId, assetId}) {},
+              onShowWork: ({staffId, assetId}) {},
+            ),
+          ),
+        ),
+      ));
+
+      await _tap(tester, find.text('IT 자산'));
+      await _tap(tester, find.text('폐기 테스트 노트북'));
+      await _tap(tester, find.text('폐기 처리'));
+
+      final label = find.text('폐기');
+      expect(label, findsOneWidget);
+      final paragraph = tester.renderObject<RenderParagraph>(label);
+      expect(
+        paragraph.text.style?.color?.toARGB32(),
+        brightness == Brightness.dark ? 0xFF0D100E : 0xFFFFFFFF,
+      );
+    }
   });
 }
 

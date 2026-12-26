@@ -1,5 +1,7 @@
 bool get fsIsCaseSensitiveFileSystem => true;
 
+bool get fsBackslashIsSeparator => true;
+
 String fsResolveCanonicalFileSystemPath(String rawPath) => rawPath;
 
 bool fsDeleteFileIfWithinDirectory(

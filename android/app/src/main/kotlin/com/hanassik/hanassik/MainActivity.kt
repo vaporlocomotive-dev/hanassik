@@ -16,12 +16,33 @@ class MainActivity : FlutterActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pickerCacheChannel: MethodChannel? = null
     private val engineGeneration = AtomicLong(0L)
+    private val pendingRequests = mutableSetOf<PendingRequest>()
     @Volatile
     private var engineAttached = false
+
+    private class PendingRequest(
+        val generation: Long,
+        val result: MethodChannel.Result,
+    ) {
+        var completed = false
+
+        fun succeed(value: Any?) {
+            if (completed) return
+            completed = true
+            result.success(value)
+        }
+
+        fun fail(code: String, message: String) {
+            if (completed) return
+            completed = true
+            result.error(code, message, null)
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         pickerCacheChannel?.setMethodCallHandler(null)
+        cancelPendingRequests()
         val generation = engineGeneration.incrementAndGet()
         engineAttached = true
         val channel = MethodChannel(
@@ -65,20 +86,32 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-        engineAttached = false
-        engineGeneration.incrementAndGet()
-        mainHandler.removeCallbacksAndMessages(null)
-        pickerCacheChannel?.setMethodCallHandler(null)
-        pickerCacheChannel = null
+        detachEngine()
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onDestroy() {
-        engineAttached = false
-        engineGeneration.incrementAndGet()
-        mainHandler.removeCallbacksAndMessages(null)
+        detachEngine()
         ioExecutor.shutdown()
         super.onDestroy()
+    }
+
+    private fun detachEngine() {
+        engineAttached = false
+        engineGeneration.incrementAndGet()
+        cancelPendingRequests()
+        mainHandler.removeCallbacksAndMessages(null)
+        pickerCacheChannel?.setMethodCallHandler(null)
+        pickerCacheChannel = null
+    }
+
+    private fun cancelPendingRequests() {
+        if (pendingRequests.isEmpty()) return
+        val requests = pendingRequests.toList()
+        pendingRequests.clear()
+        for (request in requests) {
+            request.fail("cancelled", "Flutter engine detached")
+        }
     }
 
     private fun <T> runOffMainThread(
@@ -87,6 +120,8 @@ class MainActivity : FlutterActivity() {
         result: MethodChannel.Result,
         task: () -> T,
     ) {
+        val request = PendingRequest(generation, result)
+        pendingRequests.add(request)
         try {
             ioExecutor.execute {
                 val value = try {
@@ -95,17 +130,28 @@ class MainActivity : FlutterActivity() {
                     fallback
                 }
                 mainHandler.post {
-                    if (engineAttached && engineGeneration.get() == generation) {
-                        result.success(value)
-                    }
+                    completeRequest(request, value)
                 }
             }
         } catch (_: RejectedExecutionException) {
-            mainHandler.post {
-                if (engineAttached && engineGeneration.get() == generation) {
-                    result.success(fallback)
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                completeRequest(request, fallback)
+            } else {
+                mainHandler.post {
+                    completeRequest(request, fallback)
                 }
             }
+        }
+    }
+
+    private fun completeRequest(request: PendingRequest, value: Any?) {
+        if (!pendingRequests.remove(request)) {
+            return
+        }
+        if (engineAttached && engineGeneration.get() == request.generation) {
+            request.succeed(value)
+        } else {
+            request.fail("cancelled", "Flutter engine detached")
         }
     }
 
@@ -136,48 +182,58 @@ class MainActivity : FlutterActivity() {
                 return false
             }
             deleteChildrenWithinRoot(pickerRoot, pickerRoot, 0)
-            true
         } catch (_: Exception) {
             false
         }
     }
 
-    private fun deleteChildrenWithinRoot(root: File, current: File, depth: Int) {
+    private fun deleteChildrenWithinRoot(
+        root: File,
+        current: File,
+        depth: Int,
+    ): Boolean {
         if (depth >= MAX_CLEANUP_DEPTH) {
-            return
+            return false
         }
         val currentCanonical = try {
             current.canonicalFile
         } catch (_: Exception) {
-            return
+            return false
         }
         if (currentCanonical.path != current.path) {
-            return
+            return false
         }
-        val children = current.listFiles() ?: return
+        val children = current.listFiles() ?: return false
+        var allDeleted = true
         for (child in children) {
             try {
                 val expectedPath = File(currentCanonical, child.name).path
                 val canonicalChild = child.canonicalFile
-                if (canonicalChild.path != expectedPath) {
-                    continue
-                }
-                if (!isWithinDirectory(root, canonicalChild)) {
+                if (canonicalChild.path != expectedPath ||
+                    !isWithinDirectory(root, canonicalChild)
+                ) {
+                    allDeleted = false
                     continue
                 }
                 if (canonicalChild.isDirectory) {
-                    deleteChildrenWithinRoot(root, canonicalChild, depth + 1)
+                    if (!deleteChildrenWithinRoot(root, canonicalChild, depth + 1)) {
+                        allDeleted = false
+                    }
                 }
-                canonicalChild.delete()
+                if (!canonicalChild.delete()) {
+                    allDeleted = false
+                }
             } catch (_: Exception) {
+                allDeleted = false
                 continue
             }
         }
+        return allDeleted
     }
 
     companion object {
         private const val PICKER_CACHE_CHANNEL = "com.hanassik.hanassik/picker_cache"
-        private const val MAX_CLEANUP_DEPTH = 16
+        private const val MAX_CLEANUP_DEPTH = 64
 
         internal fun isWithinDirectory(root: File, target: File): Boolean {
             val rootPath = root.canonicalPath

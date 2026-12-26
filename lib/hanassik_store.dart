@@ -313,22 +313,62 @@ class HanassikStore extends ChangeNotifier {
     final recoveredRunData = store._loadRuns(
       reservedBytes: operationsOnDiskBytes + templatesOnDiskBytes,
     );
-    final recoveredLinks = store._repairWorkLinks();
-    final recoveredRuns = recoveredRunData || recoveredLinks;
+    final repairedLinks = store._repairWorkLinks();
+    var recoveredRuns = recoveredRunData || repairedLinks.runs;
+    final finalRecoveredOperations =
+        recoveredOperations || repairedLinks.operations;
+    var finalOperationsEncoded = finalRecoveredOperations
+        ? jsonEncode(store._operations.toJson())
+        : null;
+    var finalOperationsOnDiskBytes = finalRecoveredOperations
+        ? utf8ByteLength(finalOperationsEncoded!)
+        : operationsRawBytes;
+    if (finalRecoveredOperations && finalOperationsEncoded != null) {
+      final runsOnDiskBytes = recoveredRuns
+          ? utf8ByteLength(_encodeRuns(store.runs))
+          : runsRawBytes;
+      final maxAllowedOpsBytes = min(
+        maxOperationsWriteBytes,
+        max(
+          0,
+          store.maxTotalStorageBytes - templatesOnDiskBytes - runsOnDiskBytes,
+        ),
+      );
+      if (!_fitsSingleKeyWriteLimit(
+        finalOperationsEncoded,
+        maxChars: maxOperationsStorageLength,
+        maxBytes: maxAllowedOpsBytes,
+      )) {
+        final prevStaffCount = store._operations.staff.length;
+        final prevAssetCount = store._operations.assets.length;
+        store._operations = _compactOperationsToBudget(
+          store._operations,
+          maxAllowedOpsBytes,
+        );
+        if (store._operations.staff.length != prevStaffCount ||
+            store._operations.assets.length != prevAssetCount) {
+          final postCompactRepairs = store._repairWorkLinks();
+          recoveredRuns = recoveredRuns || postCompactRepairs.runs;
+        }
+        finalOperationsEncoded = jsonEncode(store._operations.toJson());
+        finalOperationsOnDiskBytes = utf8ByteLength(finalOperationsEncoded);
+      }
+    }
 
-    store.recoveredFromStorage = recoveredOperations ||
+    store.recoveredFromStorage = finalRecoveredOperations ||
         recoveredTemplates ||
         recoveredRuns ||
         recoveredSeededFlag;
 
     final pendingWrites = <_PendingRecoveryWrite>[];
-    if (recoveredOperations && operationsEncoded != null) {
+    if (finalRecoveredOperations && finalOperationsEncoded != null) {
+      final opsEncodedToWrite = finalOperationsEncoded;
       pendingWrites.add(
         _PendingRecoveryWrite(
-          delta: operationsOnDiskBytes - operationsRawBytes,
+          delta: finalOperationsOnDiskBytes - operationsRawBytes,
           write: () => store._saveOperationsEncoded(
             store._operations,
-            operationsEncoded,
+            opsEncodedToWrite,
             allowShrinkOverBudget: true,
           ),
         ),
@@ -383,8 +423,8 @@ class HanassikStore extends ChangeNotifier {
   AssetRecord? assetById(String? id) =>
       _operations.assets.where((asset) => asset.id == id).firstOrNull;
 
-  bool _repairWorkLinks() {
-    var recovered = false;
+  ({bool runs, bool operations}) _repairWorkLinks() {
+    var recoveredRuns = false;
     for (var index = 0; index < runs.length; index++) {
       final run = runs[index];
       final clearStaff = run.staffId != null && staffById(run.staffId) == null;
@@ -394,10 +434,29 @@ class HanassikStore extends ChangeNotifier {
           clearStaffLink: clearStaff,
           clearAssetLink: clearAsset,
         );
-        recovered = true;
+        recoveredRuns = true;
       }
     }
-    return recovered;
+
+    var recoveredOperations = false;
+    final runsById = {for (final run in runs) run.id: run};
+    final repairedEvents = <AssetEvent>[];
+    for (final event in _operations.events) {
+      final runId = event.runId;
+      if (runId != null) {
+        final run = runsById[runId];
+        if (run == null || run.assetId != event.assetId) {
+          repairedEvents.add(event.copyWith(clearRunId: true));
+          recoveredOperations = true;
+          continue;
+        }
+      }
+      repairedEvents.add(event);
+    }
+    if (recoveredOperations) {
+      _operations = _operations.copyWith(events: repairedEvents);
+    }
+    return (runs: recoveredRuns, operations: recoveredOperations);
   }
 
   Future<int> addHelpdeskTemplates() => _mutate(() async {
@@ -483,6 +542,8 @@ class HanassikStore extends ChangeNotifier {
             _mergeOperationsFromBackup(incomingOperations.value);
         final importedStaff = nextOperations.staff.length - staff.length;
         final importedAssets = nextOperations.assets.length - assets.length;
+        final importedEvents =
+            nextOperations.events.length - assetEvents.length;
         final staffIds =
             nextOperations.staff.map((person) => person.id).toSet();
         final assetIds = nextOperations.assets.map((asset) => asset.id).toSet();
@@ -527,6 +588,7 @@ class HanassikStore extends ChangeNotifier {
             raw,
             seenRuns,
             maxTotalAttachmentEncodedBytes,
+            allowLegacyHeicDowngrade: true,
           );
           if (item == null || item.recovered) throw invalid;
           if ((item.value.staffId != null &&
@@ -540,6 +602,13 @@ class HanassikStore extends ChangeNotifier {
           }
         }
         final nextRuns = [...incomingRuns, ...runs];
+        final runAssetIds = {for (final run in nextRuns) run.id: run.assetId};
+        for (final event in nextOperations.events) {
+          final runId = event.runId;
+          if (runId != null && runAssetIds[runId] != event.assetId) {
+            throw invalid;
+          }
+        }
         _checkBackupCapacity(nextTemplates.length, nextRuns.length);
         if (incomingRuns.any((run) => run.attachments.isNotEmpty)) {
           var incomingEncodedBytes = 0;
@@ -558,7 +627,8 @@ class HanassikStore extends ChangeNotifier {
         String? operationsJson;
         String? templatesJson;
         String? runsJson;
-        final hasOperationsChanges = importedStaff > 0 || importedAssets > 0;
+        final hasOperationsChanges =
+            importedStaff > 0 || importedAssets > 0 || importedEvents > 0;
         final hasTemplateChanges = importedTemplates > 0;
         final hasRunChanges = incomingRuns.isNotEmpty;
         if (hasOperationsChanges || hasTemplateChanges || hasRunChanges) {
@@ -844,10 +914,10 @@ class HanassikStore extends ChangeNotifier {
             ) ??
             '';
 
+        final previousRun = runs[runIndex];
         final person = clearStaffLink ? null : _linkedStaff(staffId);
         final equipment = clearAssetLink ? null : _linkedAsset(assetId);
-        final nextRuns = List<WorkRun>.from(runs);
-        nextRuns[runIndex] = runs[runIndex].copyWith(
+        final nextRun = previousRun.copyWith(
           title: normalizedTitle.value,
           note: normalizedNote,
           ticketId: ticketId == null
@@ -869,12 +939,19 @@ class HanassikStore extends ChangeNotifier {
           clearAssetLink: clearAssetLink,
           priority: priority,
         );
+        final nextRuns = List<WorkRun>.from(runs);
+        nextRuns[runIndex] = nextRun;
+        final nextOperations = nextRun.assetId != previousRun.assetId
+            ? _operationsWithoutRunLinks(
+                {runId},
+                keepAssetId: nextRun.assetId,
+              )
+            : null;
 
-        await _saveRuns(nextRuns);
-        runs
-          ..clear()
-          ..addAll(nextRuns);
-        notifyListeners();
+        await _saveRunsWithOperations(
+          nextRuns,
+          nextOperations,
+        );
         return true;
       });
 
@@ -1080,28 +1157,135 @@ class HanassikStore extends ChangeNotifier {
           return false;
         }
 
-        await _saveRuns(nextRuns, allowShrinkOverBudget: true);
-        runs
-          ..clear()
-          ..addAll(nextRuns);
-        notifyListeners();
+        await _saveRunsWithOperations(
+          nextRuns,
+          _operationsWithoutRunLinks({id}),
+          allowShrinkOverBudget: true,
+        );
         return true;
       });
 
   Future<int> deleteCompletedRuns() => _mutate(() async {
-        final nextRuns = runs.where((run) => !run.isDone).toList();
-        final deletedCount = runs.length - nextRuns.length;
+        final removedIds = <String>{};
+        final nextRuns = <WorkRun>[];
+        for (final run in runs) {
+          if (run.isDone) {
+            removedIds.add(run.id);
+          } else {
+            nextRuns.add(run);
+          }
+        }
+        final deletedCount = removedIds.length;
         if (deletedCount == 0) {
           return 0;
         }
 
-        await _saveRuns(nextRuns, allowShrinkOverBudget: true);
+        await _saveRunsWithOperations(
+          nextRuns,
+          _operationsWithoutRunLinks(removedIds),
+          allowShrinkOverBudget: true,
+        );
+        return deletedCount;
+      });
+
+  _OperationsData? _operationsWithoutRunLinks(
+    Set<String> runIds, {
+    String? keepAssetId,
+  }) {
+    if (runIds.isEmpty || _operations.events.isEmpty) {
+      return null;
+    }
+    var changed = false;
+    final nextEvents = <AssetEvent>[];
+    for (final event in _operations.events) {
+      if (event.runId != null &&
+          runIds.contains(event.runId) &&
+          (keepAssetId == null || event.assetId != keepAssetId)) {
+        nextEvents.add(event.copyWith(clearRunId: true));
+        changed = true;
+      } else {
+        nextEvents.add(event);
+      }
+    }
+    return changed ? _operations.copyWith(events: nextEvents) : null;
+  }
+
+  Future<void> _saveRunsWithOperations(
+    List<WorkRun> nextRuns,
+    _OperationsData? nextOperations, {
+    bool allowShrinkOverBudget = false,
+  }) async {
+    if (nextOperations == null) {
+      await _saveRuns(
+        nextRuns,
+        allowShrinkOverBudget: allowShrinkOverBudget,
+      );
+      runs
+        ..clear()
+        ..addAll(nextRuns);
+      notifyListeners();
+      return;
+    }
+
+    final runsEncoded = _encodeRuns(nextRuns);
+    final opsEncoded = jsonEncode(nextOperations.toJson());
+    final runsBytes = utf8ByteLength(runsEncoded);
+    final opsBytes = utf8ByteLength(opsEncoded);
+    final currentRunsBytes = _storedKeyBytes(_runsKey);
+    final currentOpsBytes = _storedKeyBytes(_operationsKey);
+    final templatesBytes = _storedKeyBytes(_templatesKey);
+
+    final fitsSingleKeys = _fitsSingleKeyWriteLimit(
+          runsEncoded,
+          maxChars: maxRunsStorageLength,
+          maxBytes: maxRunsWriteBytes,
+        ) &&
+        _fitsSingleKeyWriteLimit(
+          opsEncoded,
+          maxChars: maxOperationsStorageLength,
+          maxBytes: maxOperationsWriteBytes,
+        );
+    final fitsTotal =
+        templatesBytes + runsBytes + opsBytes <= maxTotalStorageBytes ||
+            (allowShrinkOverBudget &&
+                runsBytes + opsBytes < currentRunsBytes + currentOpsBytes);
+    if (!fitsSingleKeys || !fitsTotal) {
+      throw StateError('진행 업무 저장 용량 한도를 초과했습니다.');
+    }
+
+    final runsShrink = runsBytes < currentRunsBytes;
+    try {
+      if (runsShrink) {
+        final savedRuns = await _writePreference(_runsKey, runsEncoded);
+        if (!savedRuns) {
+          throw StateError('진행 업무 저장에 실패했습니다.');
+        }
         runs
           ..clear()
           ..addAll(nextRuns);
-        notifyListeners();
-        return deletedCount;
-      });
+        final savedOps = await _writePreference(_operationsKey, opsEncoded);
+        if (!savedOps) {
+          throw const OperationsException('직원과 장비 기록을 저장하지 못했습니다.');
+        }
+        _operations = nextOperations;
+      } else {
+        final savedOps = await _writePreference(_operationsKey, opsEncoded);
+        if (!savedOps) {
+          throw const OperationsException('직원과 장비 기록을 저장하지 못했습니다.');
+        }
+        _operations = nextOperations;
+        final savedRuns = await _writePreference(_runsKey, runsEncoded);
+        if (!savedRuns) {
+          throw StateError('진행 업무 저장에 실패했습니다.');
+        }
+        runs
+          ..clear()
+          ..addAll(nextRuns);
+      }
+    } finally {
+      notifyListeners();
+    }
+  }
 
   void dismissRecoveryNotice() {
     if (!recoveredFromStorage) {
@@ -1650,8 +1834,9 @@ class HanassikStore extends ChangeNotifier {
   static _StorageItem<WorkRun>? _runFromStorage(
     Object? item,
     Set<String> seenIds,
-    int remainingEncodedBytes,
-  ) {
+    int remainingEncodedBytes, {
+    bool allowLegacyHeicDowngrade = false,
+  }) {
     final json = _asStringKeyedMap(item);
     if (json == null) {
       return null;
@@ -1781,16 +1966,20 @@ class HanassikStore extends ChangeNotifier {
     if (!isDone && resolvedEndedAt != null) {
       resolvedEndedAt = null;
       recovered = true;
-    } else if (isDone &&
-        resolvedEndedAt != null &&
-        resolvedEndedAt.isBefore(startedAt.value)) {
-      resolvedEndedAt = startedAt.value;
-      recovered = true;
+    } else if (isDone) {
+      if (resolvedEndedAt == null) {
+        resolvedEndedAt = startedAt.value;
+        recovered = true;
+      } else if (resolvedEndedAt.isBefore(startedAt.value)) {
+        resolvedEndedAt = startedAt.value;
+        recovered = true;
+      }
     }
 
     final attachments = _normalizeAttachments(
       json['attachments'],
       remainingEncodedBytes,
+      allowLegacyHeicDowngrade: allowLegacyHeicDowngrade,
     );
     recovered = recovered || attachments.recovered;
 
@@ -1980,8 +2169,9 @@ class HanassikStore extends ChangeNotifier {
 
   static _StorageList<WorkAttachment> _normalizeAttachments(
     Object? raw,
-    int remainingEncodedBytes,
-  ) {
+    int remainingEncodedBytes, {
+    bool allowLegacyHeicDowngrade = false,
+  }) {
     if (raw == null) {
       return const _StorageList(<WorkAttachment>[], false);
     }
@@ -2031,6 +2221,7 @@ class HanassikStore extends ChangeNotifier {
         rawMimeType: json['mimeType'],
         seenIds: seenIds,
         remainingImagePixels: maxImagePixelsPerRun - totalImagePixels,
+        allowLegacyHeicDowngrade: allowLegacyHeicDowngrade,
       );
       if (attachment == null) {
         recovered = true;
@@ -2237,7 +2428,9 @@ class HanassikStore extends ChangeNotifier {
     var cumulativeFramePixels = 0;
     var durationMs = 0;
     var hasActl = false;
+    var sawIdat = false;
     var sawStopChunk = false;
+    bool? exifSwaps;
     while (offset + 12 <= bytes.length && chunks < 512) {
       chunks++;
       final len = data.getUint32(offset, Endian.big);
@@ -2246,8 +2439,8 @@ class HanassikStore extends ChangeNotifier {
         return const ImageHeaderInspection.invalid(mime);
       }
       if (type == 0x6163544C) {
-        // acTL (APNG animation control)
-        if (hasActl || len != 8) {
+        // acTL (APNG animation control) must precede the first IDAT.
+        if (hasActl || sawIdat || len != 8) {
           return const ImageHeaderInspection.invalid(mime);
         }
         final numFrames = data.getUint32(offset + 8, Endian.big);
@@ -2290,18 +2483,30 @@ class HanassikStore extends ChangeNotifier {
         if (durationMs > maxImageDurationMs) {
           return const ImageHeaderInspection.invalid(mime);
         }
+      } else if (type == 0x65584966 && exifSwaps == null) {
+        // eXIf (PNG EXIF orientation)
+        final payloadStart = offset + 8;
+        final payloadEnd = payloadStart + len;
+        final tiffStart = _hasExifPrefix(bytes, payloadStart, payloadEnd)
+            ? payloadStart + 6
+            : payloadStart;
+        exifSwaps = _parseTiffExifSwapsDimensions(
+          bytes,
+          data,
+          tiffStart,
+          payloadEnd,
+        );
       } else if (type == 0x49454E44) {
         // IEND
         sawStopChunk = true;
         break;
-      } else if (type == 0x49444154 && !hasActl) {
-        // Per APNG spec, acTL must precede the first IDAT.
-        sawStopChunk = true;
-        break;
+      } else if (type == 0x49444154) {
+        // IDAT: continue scanning still PNGs so post-IDAT eXIf chunks are read.
+        sawIdat = true;
       }
       offset += 12 + len;
     }
-    if (!sawStopChunk) {
+    if (!sawStopChunk && !(sawIdat && !hasActl)) {
       return const ImageHeaderInspection.invalid(mime);
     }
 
@@ -2317,6 +2522,7 @@ class HanassikStore extends ChangeNotifier {
       frameCount: frameCount,
       durationMs: durationMs,
       totalPixels: totalPixels,
+      swapsDisplayDimensions: exifSwaps ?? false,
     );
   }
 
@@ -2328,6 +2534,7 @@ class HanassikStore extends ChangeNotifier {
     int? sofWidth;
     int? sofHeight;
     bool? exifSwaps;
+    var sawEndOfHeaders = false;
     while (offset < bytes.length && markers < 512) {
       if (bytes[offset] != 0xFF) {
         return const ImageHeaderInspection.invalid(mime);
@@ -2344,6 +2551,7 @@ class HanassikStore extends ChangeNotifier {
         return const ImageHeaderInspection.invalid(mime);
       }
       if (marker == 0xD9 || marker == 0xDA) {
+        sawEndOfHeaders = true;
         break;
       }
       if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8)) {
@@ -2387,7 +2595,7 @@ class HanassikStore extends ChangeNotifier {
       }
       offset += segLen;
     }
-    if (sofWidth == null || sofHeight == null) {
+    if (!sawEndOfHeaders || sofWidth == null || sofHeight == null) {
       return const ImageHeaderInspection.invalid(mime);
     }
     return ImageHeaderInspection.valid(
@@ -2547,11 +2755,19 @@ class HanassikStore extends ChangeNotifier {
       return const ImageHeaderInspection.invalid(mime);
     }
     final data = ByteData.sublistView(bytes);
+    final riffSize = data.getUint32(4, Endian.little);
+    if (riffSize != bytes.length - 8) {
+      return const ImageHeaderInspection.invalid(mime);
+    }
     final fourCc = data.getUint32(12, Endian.big);
     final chunkSize = data.getUint32(16, Endian.little);
+    final paddedChunkSize = chunkSize + (chunkSize.isOdd ? 1 : 0);
     if (fourCc == 0x56503820) {
       // VP8 (lossy)
       if (bytes.length < 30 ||
+          chunkSize < 10 ||
+          (chunkSize != bytes.length - 20 &&
+              paddedChunkSize != bytes.length - 20) ||
           bytes[23] != 0x9D ||
           bytes[24] != 0x01 ||
           bytes[25] != 0x2A) {
@@ -2570,7 +2786,11 @@ class HanassikStore extends ChangeNotifier {
     }
     if (fourCc == 0x5650384C) {
       // VP8L (lossless)
-      if (bytes.length < 25 || bytes[20] != 0x2F) {
+      if (bytes.length < 25 ||
+          chunkSize < 5 ||
+          (chunkSize != bytes.length - 20 &&
+              paddedChunkSize != bytes.length - 20) ||
+          bytes[20] != 0x2F) {
         return const ImageHeaderInspection.invalid(mime);
       }
       final bits = data.getUint32(21, Endian.little);
@@ -3049,6 +3269,7 @@ class HanassikStore extends ChangeNotifier {
     required Object? rawMimeType,
     required Set<String> seenIds,
     required int remainingImagePixels,
+    bool allowLegacyHeicDowngrade = false,
   }) {
     if (rawName is! String || rawDataBase64 is! String) {
       return null;
@@ -3106,7 +3327,9 @@ class HanassikStore extends ChangeNotifier {
         imagePixels = inspection.totalPixels;
       } else if (mimeType == 'image/heic' && _isIsoBmffHeic(bytes)) {
         mimeType = null;
-        recovered = true;
+        if (!allowLegacyHeicDowngrade) {
+          recovered = true;
+        }
       } else {
         return null;
       }

@@ -154,7 +154,10 @@ class _TroubleshootingSectionState extends State<TroubleshootingSection>
                 child: Text(
                   message,
                   style: caption.copyWith(
-                    color: CupertinoColors.systemRed.resolveFrom(context),
+                    color: const CupertinoDynamicColor.withBrightness(
+                      color: Color(0xFFC62828),
+                      darkColor: Color(0xFFFF453A),
+                    ).resolveFrom(context),
                   ),
                 ),
               ),
@@ -163,7 +166,9 @@ class _TroubleshootingSectionState extends State<TroubleshootingSection>
           Align(
             alignment: Alignment.centerRight,
             child: Wrap(
+              alignment: WrapAlignment.end,
               spacing: 8,
+              runSpacing: 8,
               children: [
                 CupertinoButton(
                   minimumSize: const Size.square(48),

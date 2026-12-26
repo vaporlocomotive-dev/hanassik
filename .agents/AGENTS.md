@@ -66,7 +66,8 @@ structure, commands, or product constraints change.
   - Completing all steps sets `endedAt` and clears `isWaiting`; unchecking a
     completed run clears `endedAt`.
   - Timestamped troubleshooting entries (`TroubleshootingStage`) remain
-    appendable after completion.
+    appendable after completion. The editor keeps its draft alive while editing,
+    saving, or showing an error, and releases the keep-alive after cancel/save.
   - `LoadErrorState` provides a `'다시 시도'` retry action to reload
     `HanassikStore` if initial storage load fails.
 - Employee & IT Asset Register:
@@ -108,10 +109,17 @@ structure, commands, or product constraints change.
   - The UI uses `file_picker` (`^13.6.3`) static APIs with bounded stream
     reading (`readBoundedStream`), Android fail-closed picker-cache path
     boundary checks (`PickerCacheBridge`), and temporary cache cleanup in
-    `finally` (via `MainActivity.kt` off the UI thread).
+    `finally` (via `MainActivity.kt` off the UI thread). Picker/import
+    operations are serialized so global temporary-cache cleanup cannot race an
+    in-flight read, and saved-data mutations do not clear the shared picker
+    cache. `MainActivity` cancels pending MethodChannel results when the Flutter
+    engine detaches and returns `false` from `clearPickerCache` if any cache
+    entry remains.
   - Image MIME types are verified via magic bytes/headers (`inspectImageBytes`
     for PNG/JPEG/GIF/WebP/BMP; genuine legacy ISO BMFF `image/heic` records
-    downgrade to `mimeType: null` on load to preserve existing files). Non-image
+    downgrade to `mimeType: null` on load to preserve existing files; backup
+    import accepts the same genuine legacy HEIC downgrade while still rejecting
+    spoofed HEIC data). Non-image
     MIME types (`application/pdf`, `text/plain`, `text/csv`) are verified via
     `detectNonImageMimeType` (requiring `%PDF-` magic bytes for PDF).
   - Images render bounded still previews via a serialized
@@ -136,13 +144,18 @@ structure, commands, or product constraints change.
   version 1. Merges keep local records with the same IDs and reject conflicts
   between different records with the same employee or asset number,
   invalid/untrimmed fields, traversal attachment names, dangling staff or asset
-  references, and over-budget attachments or storage payloads. Backup imports on
-  Android enforce the same fail-closed picker-cache path boundary and cleanup.
+  references, and over-budget attachments or storage payloads. Backup merges
+  also keep new asset events targeting already-existing assets, reject
+  same-ID conflicting events, and reject `AssetEvent.runId` links that do not
+  match the linked run's asset. Backup imports on Android enforce the same
+  fail-closed picker-cache path boundary and cleanup.
 - Treat storage as untrusted. Loading must tolerate malformed JSON, deep/wide
   JSON payloads, wrong shapes, duplicate IDs, untrimmed/overlong/BiDi-control
   text, invalid dates, non-canonical or invalid base64, dangling
-  `staffId`/`assetId` links (including `AssetEvent.staffId`), and oversized
-  attachment data.
+  `staffId`/`assetId` links (including `AssetEvent.staffId`), dangling or
+  asset-mismatched `AssetEvent.runId` links (repaired to `null` on load), and
+  oversized attachment data. Completed runs missing `endedAt` are repaired to
+  `startedAt` on load.
 - If recovery changes or drops stored data, preserve the existing
   `recoveredFromStorage` notice behavior.
 - Keep limits centralized in `HanassikStore`; do not scatter magic numbers in
@@ -167,8 +180,10 @@ structure, commands, or product constraints change.
   / `0xFF78CDA2` (dark) as the visual anchor.
 - Support the system light/dark appearance. Define paired colors with
   `CupertinoDynamicColor` and resolve them from context rather than using fixed
-  light-only colors. Dark-mode interactive green and `_NoticeHost` toast notices
-  must remain legible against near-black surfaces.
+  light-only colors. Dark-mode interactive green, checked checkbox marks,
+  filled/destructive button labels, and `_NoticeHost` toast notices must remain
+  legible against near-black surfaces. Form field prefix labels scale down via
+  `FittedBox` rather than wrapping or clipping at 2x text scale.
 - Keep cards, grouped lists, sheets, and forms compact and mobile-friendly for
   small Android screens. Keep sheets below top `SafeArea` and lists clear of
   bottom system insets.

@@ -246,6 +246,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
+    resetPickerOperationQueueForTests();
     SharedPreferences.setMockInitialValues({
       'hanassik.hasSeededDefaults': true,
       'hanassik.templates': jsonEncode([
@@ -660,8 +661,12 @@ void main() {
   });
 
   testWidgets(
-      'clears temporary picker files on picker error, ignores cleanup errors, and cleans up on attachment removal',
+      'clears temporary picker files on picker error, ignores cleanup errors, and keeps cache on attachment removal',
       (tester) async {
+    PickerCacheBridge.clearPickerCacheOverride = () async => true;
+    addTearDown(() {
+      PickerCacheBridge.clearPickerCacheOverride = null;
+    });
     final previous = FilePickerPlatform.instance;
     final failingPicker = TestFilePicker(
       errorToThrow: StateError('picker failed'),
@@ -707,7 +712,7 @@ void main() {
       await tester.tap(find.bySemanticsLabel('첨부파일 삭제'));
       await tester.pumpAndSettle();
 
-      expect(removalPicker.clearTemporaryFilesCount, 1);
+      expect(removalPicker.clearTemporaryFilesCount, 0);
       expect(find.text('sample.txt'), findsNothing);
     } finally {
       debugDefaultTargetPlatformOverride = null;
@@ -1581,12 +1586,9 @@ void main() {
 
     await tester.enterText(
         find.byKey(const Key('template_title_field')), '월말 정산');
-    await tester.enterText(
-        find.byKey(const Key('template_step_field_0')), '자료 수집');
-    await tester.enterText(
-        find.byKey(const Key('template_step_field_1')), '금액 대조');
-    await tester.enterText(
-        find.byKey(const Key('template_step_field_2')), '보고서 공유');
+    await tester.enterText(_stepField(0), '자료 수집');
+    await tester.enterText(_stepField(1), '금액 대조');
+    await tester.enterText(_stepField(2), '보고서 공유');
 
     await tester.tap(find.text('저장'));
     await tester.pumpAndSettle();
@@ -1614,7 +1616,7 @@ void main() {
       '\u202E\x00',
     );
     await tester.enterText(
-      find.byKey(const Key('template_step_field_0')),
+      _stepField(0),
       '\u202E',
     );
     await _tapVisible(tester, find.byKey(const Key('save_template_button')));
@@ -1663,15 +1665,15 @@ void main() {
       '순서 변경 템플릿',
     );
     await tester.enterText(
-      find.byKey(const Key('template_step_field_0')),
+      _stepField(0),
       '첫 번째',
     );
     await tester.enterText(
-      find.byKey(const Key('template_step_field_1')),
+      _stepField(1),
       '두 번째',
     );
     await tester.enterText(
-      find.byKey(const Key('template_step_field_2')),
+      _stepField(2),
       '세 번째',
     );
 
@@ -1723,15 +1725,15 @@ void main() {
       '저장 잠금 템플릿',
     );
     await tester.enterText(
-      find.byKey(const Key('template_step_field_0')),
+      _stepField(0),
       '첫 번째',
     );
     await tester.enterText(
-      find.byKey(const Key('template_step_field_1')),
+      _stepField(1),
       '두 번째',
     );
     await tester.enterText(
-      find.byKey(const Key('template_step_field_2')),
+      _stepField(2),
       '세 번째',
     );
 
@@ -1821,8 +1823,7 @@ void main() {
 
     await tester.enterText(
         find.byKey(const Key('template_title_field')), '첫 칸 비움');
-    await tester.enterText(
-        find.byKey(const Key('template_step_field_1')), '두 번째 항목');
+    await tester.enterText(_stepField(1), '두 번째 항목');
 
     await tester.tap(find.text('저장'));
     await tester.pumpAndSettle();
@@ -1844,7 +1845,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.byKey(const Key('template_step_field_2')),
+      _stepField(2),
       findsOneWidget,
     );
 
@@ -1854,14 +1855,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.byKey(const Key('template_step_field_0')),
+      _stepField(0),
       findsOneWidget,
     );
     expect(
-      find.byKey(const Key('template_step_field_1')),
+      _stepField(1),
       findsOneWidget,
     );
-    expect(find.byKey(const Key('template_step_field_2')), findsNothing);
+    expect(_stepField(2), findsNothing);
   });
 
   testWidgets('edits an existing template', (tester) async {
@@ -1881,7 +1882,7 @@ void main() {
       '수정된 온보딩',
     );
     await tester.enterText(
-      find.byKey(const Key('template_step_field_0')),
+      _stepField(0),
       '수정된 첫 단계',
     );
     await tester.testTextInput.receiveAction(TextInputAction.done);
@@ -2038,7 +2039,7 @@ void main() {
     await tester.tap(find.byKey(const Key('create_template_button')));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('template_step_field_1')));
+    await tester.tap(_stepField(1));
     await tester.pump();
     tester.testTextInput.updateEditingValue(
       const TextEditingValue(
@@ -2054,7 +2055,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
 
-    await tester.tap(find.byKey(const Key('template_step_field_1')));
+    await tester.tap(_stepField(1));
     await tester.pump();
     await tester.tap(find.byKey(const Key('remove_template_step_1')));
     tester.testTextInput.updateEditingValue(
@@ -2066,7 +2067,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
-    expect(find.byKey(const Key('template_step_field_1')), findsNothing);
+    expect(_stepField(1), findsNothing);
   });
 
   testWidgets(
@@ -2098,7 +2099,7 @@ void main() {
 
     await tester.drag(listFinder, const Offset(0, -500));
     await tester.pump();
-    final step15 = find.byKey(const Key('template_step_field_14'));
+    final step15 = _stepField(14);
     await tester.ensureVisible(step15);
     await tester.enterText(step15, '마지막 단계');
     await tester.drag(listFinder, const Offset(0, -500));
@@ -2150,7 +2151,7 @@ void main() {
       '지연 저장 템플릿',
     );
     await tester.enterText(
-      find.byKey(const Key('template_step_field_0')),
+      _stepField(0),
       '단계 1',
     );
 
@@ -2798,7 +2799,7 @@ void main() {
       overTitle,
     );
     await tester.enterText(
-      find.byKey(const ValueKey('template_step_field_0')),
+      _stepField(0),
       '단계 1',
     );
     await tester.pumpAndSettle();
@@ -3034,7 +3035,7 @@ void main() {
       '지연 저장 템플릿',
     );
     await tester.enterText(
-      find.byKey(const ValueKey('template_step_field_0')),
+      _stepField(0),
       '단계 1',
     );
     await tester.pumpAndSettle();
@@ -3063,7 +3064,7 @@ void main() {
         tester
             .widget<CupertinoTextField>(
               find.descendant(
-                of: find.byKey(ValueKey('template_step_field_$i')),
+                of: _stepField(i),
                 matching: find.byType(CupertinoTextField),
               ),
             )
@@ -3133,7 +3134,7 @@ void main() {
         '스피너 템플릿',
       );
       await tester.enterText(
-        find.byKey(const ValueKey('template_step_field_0')),
+        _stepField(0),
         '단계 1',
       );
       await tester.pumpAndSettle();
@@ -3228,6 +3229,198 @@ void main() {
     expect(picker.saveFileCallCount, 1);
     expect(find.text('첨부파일을 저장하지 못했습니다.'), findsNothing);
     expect(find.text('첨부파일을 저장했습니다.'), findsOneWidget);
+  });
+
+  testWidgets(
+      'shows activity indicator while saving attachment on Android, resets after error, and retries successfully',
+      (tester) async {
+    tester.view.physicalSize = const Size(1000, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final pdfBytes = Uint8List.fromList(utf8.encode('%PDF-1.4\n'));
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+    await store.startRun(
+      WorkTemplate(id: 't-save-retry', title: '저장 재시도 테스트', steps: ['확인']),
+    );
+    await store.addAttachments(store.runs.single.id, [
+      WorkAttachment(
+        id: 'att-save-retry',
+        name: 'report.pdf',
+        dataBase64: base64Encode(pdfBytes),
+        mimeType: 'application/pdf',
+      ),
+    ]);
+
+    final firstSave = Completer<Uri?>();
+    var callCount = 0;
+    final previous = FilePickerPlatform.instance;
+    final picker = TestFilePicker(
+      onSave: () {
+        callCount++;
+        if (callCount == 1) {
+          return firstSave.future;
+        }
+        return Future.value(Uri.parse('content://downloads/report.pdf'));
+      },
+    );
+    FilePickerPlatform.instance = picker;
+    addTearDown(() => FilePickerPlatform.instance = previous);
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      await tester.pumpWidget(wrapHome(store));
+      await tester.pumpAndSettle();
+
+      final tile = find.byType(AttachmentTile);
+      final saveButton = find.bySemanticsLabel('첨부파일 report.pdf 저장');
+      await tester.tap(saveButton);
+      await tester.pump();
+
+      expect(
+        find.descendant(
+          of: tile,
+          matching: find.byType(CupertinoActivityIndicator),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: tile,
+          matching: find.byIcon(CupertinoIcons.arrow_down_to_line),
+        ),
+        findsNothing,
+      );
+
+      firstSave.completeError(Exception('disk full'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('첨부파일을 저장하지 못했습니다.'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: tile,
+          matching: find.byType(CupertinoActivityIndicator),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: tile,
+          matching: find.byIcon(CupertinoIcons.arrow_down_to_line),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.widgetWithText(CupertinoDialogAction, '확인'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(saveButton);
+      await tester.pumpAndSettle();
+
+      expect(picker.saveFileCallCount, 2);
+      expect(find.text('첨부파일을 저장했습니다.'), findsOneWidget);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets(
+      'omits card boxShadow in dark CupertinoTheme even when platform brightness is light',
+      (tester) async {
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
+    addTearDown(
+      tester.platformDispatcher.clearPlatformBrightnessTestValue,
+    );
+
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+    await store.startRun(store.templates.first, title: '다크 카드 그림자 점검');
+
+    await tester.pumpWidget(wrapHome(store, brightness: Brightness.dark));
+    await tester.pumpAndSettle();
+
+    final cardDecoratedBox = find.descendant(
+      of: find.byType(RunCard),
+      matching: find.byWidgetPredicate((widget) {
+        if (widget is! DecoratedBox) return false;
+        final decoration = widget.decoration;
+        return decoration is BoxDecoration &&
+            decoration.borderRadius == BorderRadius.circular(14);
+      }),
+    );
+    expect(cardDecoratedBox, findsWidgets);
+    for (final box in tester.widgetList<DecoratedBox>(cardDecoratedBox)) {
+      final decoration = box.decoration as BoxDecoration;
+      expect(decoration.boxShadow, isNull);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'rejects 0-byte Android backup file as unsupported backup instead of size limit exceeded',
+      (tester) async {
+    final tempCache = Directory.systemTemp.createTempSync('hanassik_zero_bk_');
+    final pickerDir = Directory('${tempCache.path}/file_picker/77')
+      ..createSync(recursive: true);
+    final zeroByteFile = File('${pickerDir.path}/empty.json')
+      ..writeAsBytesSync(const []);
+    addTearDown(() {
+      if (tempCache.existsSync()) {
+        tempCache.deleteSync(recursive: true);
+      }
+    });
+
+    PickerCacheBridge.appCacheDirOverride = () async => tempCache.path;
+    PickerCacheBridge.pickerCacheDirOverride =
+        () async => '${tempCache.path}/file_picker';
+    PickerCacheBridge.clearPickerCacheOverride = () async {
+      clearTemporaryDirectoryWithinRoot('${tempCache.path}/file_picker');
+      return true;
+    };
+    addTearDown(() {
+      PickerCacheBridge.appCacheDirOverride = null;
+      PickerCacheBridge.pickerCacheDirOverride = null;
+      PickerCacheBridge.clearPickerCacheOverride = null;
+    });
+
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+    var streamOpened = false;
+    final previous = FilePickerPlatform.instance;
+    final picker = TestFilePicker(
+      fileToReturn: _FakePlatformFile(
+        name: 'empty.json',
+        path: zeroByteFile.path,
+        syncLength: 0,
+        asyncLength: () async => 0,
+        streamBuilder: () => Stream<Uint8List>.multi((controller) {
+          streamOpened = true;
+          controller.close();
+        }),
+      ),
+    );
+    FilePickerPlatform.instance = picker;
+    addTearDown(() => FilePickerPlatform.instance = previous);
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      await tester.pumpWidget(wrapHome(store));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.bySemanticsLabel('데이터 백업 및 복원'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('백업 파일에서 가져오기'));
+      await tester.pumpAndSettle();
+
+      expect(streamOpened, isFalse);
+      expect(find.text('지원되는 하나씩 백업 파일을 선택하세요.'), findsOneWidget);
+      expect(find.text('백업 파일 용량 한도를 초과했습니다.'), findsNothing);
+      expect(picker.clearTemporaryFilesCount, 1);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 
   testWidgets('RunsView uses lazy ListView.builder', (tester) async {
@@ -3378,146 +3571,119 @@ void main() {
   });
 
   testWidgets(
-      'shows activity indicator while saving attachment on Android, resets after error, and retries successfully',
+      'uses contrasting checklist checkbox check color in light and dark mode',
+      (tester) async {
+    for (final brightness in const [Brightness.light, Brightness.dark]) {
+      SharedPreferences.setMockInitialValues({});
+      final store = await HanassikStore.load();
+      addTearDown(store.dispose);
+      await store.startRun(
+        WorkTemplate(
+          id: 'check-${brightness.name}',
+          title: '확인 업무',
+          steps: ['확인'],
+        ),
+      );
+      await tester.pumpWidget(wrapHome(store, brightness: brightness));
+      await tester.pumpAndSettle();
+
+      final checkboxFinder = find.byType(CupertinoCheckbox);
+      expect(checkboxFinder, findsOneWidget);
+      final checkbox = tester.widget<CupertinoCheckbox>(checkboxFinder);
+      expect(
+        checkbox.activeColor?.toARGB32(),
+        brightness == Brightness.dark ? 0xFF78CDA2 : 0xFF2F6B4F,
+      );
+      expect(
+        checkbox.checkColor?.toARGB32(),
+        brightness == Brightness.dark ? 0xFF0D100E : 0xFFFFFFFF,
+      );
+    }
+  });
+
+  testWidgets(
+      'form prefix labels scale down at 2x text scale instead of wrapping',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: const TextScaler.linear(2.0),
+          ),
+          child: child!,
+        ),
+        home: AnimatedBuilder(
+          animation: store,
+          builder: (context, _) => HanassikHome(store: store),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('템플릿'));
+    await tester.pumpAndSettle();
+    await _tapVisible(tester, find.text('이 템플릿으로 시작').first);
+    expect(tester.takeException(), isNull);
+    for (final label in const ['업무 제목', '메모']) {
+      final labelFinder = find.text(label);
+      expect(labelFinder, findsOneWidget);
+      final text = tester.widget<Text>(labelFinder);
+      expect(text.maxLines, 1);
+      expect(text.softWrap, isFalse);
+      final fitted = find.ancestor(
+        of: labelFinder,
+        matching: find.byType(FittedBox),
+      );
+      expect(fitted, findsWidgets);
+      expect(
+        tester.widget<FittedBox>(fitted.first).fit,
+        BoxFit.scaleDown,
+      );
+    }
+    Navigator.of(tester.element(find.byType(StartRunSheet))).pop();
+    await tester.pumpAndSettle();
+
+    await _tapVisible(tester, find.byKey(const Key('create_template_button')));
+    expect(tester.takeException(), isNull);
+    final templatePrefix = find.text('템플릿 이름');
+    expect(templatePrefix, findsOneWidget);
+    final prefixText = tester.widget<Text>(templatePrefix);
+    expect(prefixText.maxLines, 1);
+    expect(prefixText.softWrap, isFalse);
+    final fitted = find.ancestor(
+      of: templatePrefix,
+      matching: find.byType(FittedBox),
+    );
+    expect(fitted, findsWidgets);
+    expect(
+      tester.widget<FittedBox>(fitted.first).fit,
+      BoxFit.scaleDown,
+    );
+  });
+
+  testWidgets(
+      'serializes attachment pick and backup import before clearing picker cache',
       (tester) async {
     tester.view.physicalSize = const Size(1000, 1800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    final pdfBytes = Uint8List.fromList(utf8.encode('%PDF-1.4\n'));
-    final store = await HanassikStore.load();
-    addTearDown(store.dispose);
-    await store.startRun(
-      WorkTemplate(id: 't-save-retry', title: '저장 재시도 테스트', steps: ['확인']),
-    );
-    await store.addAttachments(store.runs.single.id, [
-      WorkAttachment(
-        id: 'att-save-retry',
-        name: 'report.pdf',
-        dataBase64: base64Encode(pdfBytes),
-        mimeType: 'application/pdf',
-      ),
-    ]);
-
-    final firstSaveCompleter = Completer<Uri?>();
-    final previous = FilePickerPlatform.instance;
-    late final TestFilePicker picker;
-    picker = TestFilePicker(
-      onSave: () {
-        if (picker.saveFileCallCount == 1) {
-          return firstSaveCompleter.future;
-        }
-        return Future.value(Uri.parse('content://downloads/report.pdf'));
-      },
-    );
-    FilePickerPlatform.instance = picker;
-    addTearDown(() => FilePickerPlatform.instance = previous);
-
-    debugDefaultTargetPlatformOverride = TargetPlatform.android;
-    try {
-      await tester.pumpWidget(wrapHome(store));
-      await tester.pumpAndSettle();
-
-      final saveButton = find.bySemanticsLabel('첨부파일 report.pdf 저장');
-      await tester.tap(saveButton);
-      await tester.pump();
-
-      expect(
-        find.descendant(
-          of: saveButton,
-          matching: find.byType(CupertinoActivityIndicator),
-        ),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(
-          of: saveButton,
-          matching: find.byIcon(CupertinoIcons.arrow_down_to_line),
-        ),
-        findsNothing,
-      );
-
-      firstSaveCompleter.completeError(Exception('disk full'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('첨부파일을 저장하지 못했습니다.'), findsOneWidget);
-      expect(
-        find.descendant(
-          of: saveButton,
-          matching: find.byType(CupertinoActivityIndicator),
-        ),
-        findsNothing,
-      );
-      expect(
-        find.descendant(
-          of: saveButton,
-          matching: find.byIcon(CupertinoIcons.arrow_down_to_line),
-        ),
-        findsOneWidget,
-      );
-
-      await tester.tap(
-        find.descendant(
-          of: find.byType(CupertinoAlertDialog),
-          matching: find.text('확인'),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      await tester.tap(saveButton);
-      await tester.pumpAndSettle();
-    } finally {
-      debugDefaultTargetPlatformOverride = null;
-    }
-
-    expect(picker.saveFileCallCount, 2);
-    expect(find.text('첨부파일을 저장했습니다.'), findsOneWidget);
-  });
-
-  testWidgets(
-      'omits card boxShadow in dark CupertinoTheme even when platform brightness is light',
-      (tester) async {
-    tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
-    addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
-
-    final store = await HanassikStore.load();
-    addTearDown(store.dispose);
-    await store.startRun(
-      WorkTemplate(id: 't-dark-shadow', title: '다크 그림자 테스트', steps: ['확인']),
-    );
-
-    await tester.pumpWidget(wrapHome(store, brightness: Brightness.dark));
-    await tester.pumpAndSettle();
-
-    final cardBoxes = tester
-        .widgetList<DecoratedBox>(
-      find.descendant(
-        of: find.byType(RunCard),
-        matching: find.byType(DecoratedBox),
-      ),
-    )
-        .where((box) {
-      final decoration = box.decoration;
-      return decoration is BoxDecoration &&
-          decoration.borderRadius == BorderRadius.circular(14);
-    }).toList();
-
-    expect(cardBoxes, isNotEmpty);
-    for (final box in cardBoxes) {
-      final decoration = box.decoration as BoxDecoration;
-      expect(decoration.boxShadow, isNull);
-    }
-  });
-
-  testWidgets(
-      'rejects 0-byte Android backup file as unsupported backup instead of size limit exceeded',
-      (tester) async {
     final tempCache =
-        Directory.systemTemp.createTempSync('hanassik_backup_empty_');
-    final pickerDir = Directory('${tempCache.path}/file_picker/77')
+        Directory.systemTemp.createTempSync('hanassik_picker_serial_');
+    final pickerCacheDir = Directory('${tempCache.path}/file_picker')
       ..createSync(recursive: true);
-    final emptyBackupFile = File('${pickerDir.path}/empty.json')..createSync();
+    final attachmentFile = File('${pickerCacheDir.path}/serial.txt')
+      ..writeAsStringSync('serial');
+    final backupFile = File('${pickerCacheDir.path}/later-backup.json');
     addTearDown(() {
       if (tempCache.existsSync()) {
         tempCache.deleteSync(recursive: true);
@@ -3526,11 +3692,10 @@ void main() {
 
     var nativeClearCount = 0;
     PickerCacheBridge.appCacheDirOverride = () async => tempCache.path;
-    PickerCacheBridge.pickerCacheDirOverride =
-        () async => '${tempCache.path}/file_picker';
+    PickerCacheBridge.pickerCacheDirOverride = () async => pickerCacheDir.path;
     PickerCacheBridge.clearPickerCacheOverride = () async {
       nativeClearCount++;
-      clearTemporaryDirectoryWithinRoot('${tempCache.path}/file_picker');
+      clearTemporaryDirectoryWithinRoot(pickerCacheDir.path);
       return true;
     };
     addTearDown(() {
@@ -3541,20 +3706,23 @@ void main() {
 
     final store = await HanassikStore.load();
     addTearDown(store.dispose);
+    await store.startRun(store.templates.first, title: '동시 선택 업무');
+    final backupBytes = store.exportBackup();
 
-    var streamOpened = false;
-    final previous = FilePickerPlatform.instance;
+    final pickCompleter = Completer<List<PlatformFile>>();
     final picker = TestFilePicker(
-      fileToReturn: _FakePlatformFile(
-        name: 'empty.json',
-        path: emptyBackupFile.path,
-        syncLength: 0,
-        streamBuilder: () => Stream<Uint8List>.multi((controller) {
-          streamOpened = true;
-          controller.close();
-        }),
-      ),
+      onPick: () => pickCompleter.future,
+      onPickSingle: () async {
+        backupFile.writeAsBytesSync(backupBytes);
+        return _FakePlatformFile(
+          name: 'later-backup.json',
+          path: backupFile.path,
+          syncLength: backupBytes.length,
+          streamBuilder: () => Stream.value(backupBytes),
+        );
+      },
     );
+    final previous = FilePickerPlatform.instance;
     FilePickerPlatform.instance = picker;
     addTearDown(() => FilePickerPlatform.instance = previous);
 
@@ -3563,21 +3731,244 @@ void main() {
       await tester.pumpWidget(wrapHome(store));
       await tester.pumpAndSettle();
 
+      await tester.ensureVisible(find.text('첨부').first);
+      await tester.tap(find.text('첨부').first);
+      await tester.pump();
+
       await tester.tap(find.bySemanticsLabel('데이터 백업 및 복원'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('백업 파일에서 가져오기'));
       await tester.pumpAndSettle();
+
+      expect(picker.pickFileCallCount, 0);
+      expect(picker.clearTemporaryFilesCount, 0);
+      expect(nativeClearCount, 0);
+
+      pickCompleter.complete([
+        _FakePlatformFile(
+          name: 'serial.txt',
+          path: attachmentFile.path,
+          syncLength: 6,
+          streamBuilder: () =>
+              Stream.value(Uint8List.fromList(utf8.encode('serial'))),
+        ),
+      ]);
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      await tester.pumpAndSettle();
+
+      expect(store.runs.single.attachments.single.name, 'serial.txt');
+      expect(picker.pickFileCallCount, 1);
+      expect(picker.clearTemporaryFilesCount, 2);
+      expect(nativeClearCount, 2);
+      expect(attachmentFile.existsSync(), isFalse);
+      expect(backupFile.existsSync(), isFalse);
     } finally {
       debugDefaultTargetPlatformOverride = null;
     }
-
-    expect(streamOpened, isFalse);
-    expect(find.text('지원되는 하나씩 백업 파일을 선택하세요.'), findsOneWidget);
-    expect(find.text('백업 파일 용량 한도를 초과했습니다.'), findsNothing);
-    expect(picker.clearTemporaryFilesCount, 1);
-    expect(nativeClearCount, 1);
-    expect(emptyBackupFile.existsSync(), isFalse);
   });
+
+  testWidgets('lifts notice toast above open soft keyboard viewInsets',
+      (tester) async {
+    tester.view.physicalSize = const Size(1000, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues({});
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+    await store.startRun(
+      WorkTemplate(id: 't-toast-kb', title: '키보드 토스트', steps: ['확인']),
+    );
+
+    const keyboardHeight = 280.0;
+    await tester.pumpWidget(
+      CupertinoApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            viewInsets: const EdgeInsets.only(bottom: keyboardHeight),
+          ),
+          child: child!,
+        ),
+        home: AnimatedBuilder(
+          animation: store,
+          builder: (context, _) => HanassikHome(store: store),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await _tapVisible(tester, find.bySemanticsLabel('업무 작업'));
+    await _tapVisible(tester, find.text('업무 삭제'));
+    await _tapVisible(tester, find.text('삭제'));
+
+    final toastFinder = find.text('"키보드 토스트" 업무를 삭제했습니다.');
+    expect(toastFinder, findsOneWidget);
+    final positioned = tester.widget<Positioned>(
+      find.ancestor(of: toastFinder, matching: find.byType(Positioned)).first,
+    );
+    expect(positioned.bottom, greaterThanOrEqualTo(keyboardHeight + 16));
+  });
+
+  testWidgets(
+      'reports excluded-files message instead of save failure when all picked attachments are skipped',
+      (tester) async {
+    tester.view.physicalSize = const Size(1000, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues({});
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+    await store.startRun(
+      WorkTemplate(id: 't-skip-all', title: '전체 제외 테스트', steps: ['확인']),
+    );
+
+    final previous = FilePickerPlatform.instance;
+    FilePickerPlatform.instance = TestFilePicker(
+      filesToReturn: [
+        _FakePlatformFile(
+          name: 'oversized.bin',
+          syncLength: HanassikStore.maxAttachmentBytes + 1,
+          streamBuilder: () => Stream<Uint8List>.value(Uint8List(0)),
+        ),
+      ],
+    );
+    addTearDown(() => FilePickerPlatform.instance = previous);
+
+    await tester.pumpWidget(wrapHome(store));
+    await tester.pumpAndSettle();
+
+    await _tapVisible(tester, find.text('첨부'));
+    expect(find.text('첨부 가능한 파일이 없어 1개를 제외했습니다.'), findsOneWidget);
+    expect(find.text('첨부파일을 저장하지 못했습니다.'), findsNothing);
+    expect(store.runs.single.attachments, isEmpty);
+  });
+
+  testWidgets('LoadErrorState ignores duplicate same-frame retry taps',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    var loadCalls = 0;
+    final secondLoad = Completer<HanassikStore>();
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        home: HomeScreen(
+          loadStore: () {
+            loadCalls++;
+            if (loadCalls == 1) {
+              return Future<HanassikStore>.error(StateError('disk error'));
+            }
+            return secondLoad.future;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('다시 시도'), findsOneWidget);
+    await tester.tap(find.text('다시 시도'));
+    await tester.tap(find.text('다시 시도'));
+    await tester.pump();
+    expect(loadCalls, 2);
+
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+    secondLoad.complete(store);
+    await tester.pumpAndSettle();
+    expect(find.text('다시 시도'), findsNothing);
+  });
+
+  testWidgets(
+      'AddTemplateSheet preserves shifted step text and disables cancel while saving',
+      (tester) async {
+    final prefs = _ControlledSharedPreferences();
+    final store = HanassikStore(prefs);
+    addTearDown(store.dispose);
+
+    await tester.pumpWidget(wrapHome(store));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('create_template_button')));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const Key('template_title_field')),
+      '저장 잠금 템플릿',
+    );
+    await tester.enterText(_stepField(0), '첫 번째');
+    await tester.enterText(_stepField(1), '두 번째');
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('remove_template_step_0')));
+    await tester.pumpAndSettle();
+
+    final shiftedField = tester.state<FormFieldState<String>>(_stepField(0));
+    expect(shiftedField.value, '두 번째');
+
+    final writeCompleter = Completer<bool>();
+    prefs.writeCompleter = writeCompleter;
+    await _tapVisibleNoSettle(
+      tester,
+      find.byKey(const Key('save_template_button')),
+    );
+
+    final cancelButton = tester.widget<CupertinoButton>(
+      find.widgetWithText(CupertinoButton, '취소'),
+    );
+    expect(cancelButton.onPressed, isNull);
+
+    writeCompleter.complete(true);
+    await tester.pumpAndSettle();
+    expect(store.templates.single.title, '저장 잠금 템플릿');
+    expect(store.templates.single.steps, ['두 번째']);
+  });
+
+  testWidgets(
+      'deleting the last run resets stale search query and filter for subsequent runs',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+    await store.startRun(
+      WorkTemplate(id: 't-vpn', title: 'VPN 장애', steps: ['확인']),
+    );
+    await store.setRunWaiting(store.runs.single.id, true);
+
+    await tester.pumpWidget(wrapHome(store));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byKey(const Key('run_search_field')), 'VPN');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('대기'));
+    await tester.pumpAndSettle();
+
+    await _tapVisible(tester, find.bySemanticsLabel('업무 작업'));
+    await _tapVisible(tester, find.text('업무 삭제'));
+    await _tapVisible(tester, find.text('삭제'));
+    expect(find.text('진행 중인 업무가 없습니다'), findsOneWidget);
+
+    await store.startRun(
+      WorkTemplate(id: 't-mail', title: '메일 계정 설정', steps: ['확인']),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('메일 계정 설정'), findsOneWidget);
+    expect(find.text('검색 결과가 없습니다'), findsNothing);
+  });
+}
+
+Finder _stepField(int index) {
+  return find.ancestor(
+    of: find.descendant(
+      of: find.byType(AddTemplateSheet),
+      matching: find.text('${index + 1}.'),
+    ),
+    matching: find.byType(CupertinoTextFormFieldRow),
+  );
 }
 
 Future<void> _enterRunField(

@@ -1179,6 +1179,134 @@ void main() {
       expect(fsResolveCanonicalFileSystemPath(directPath), directPath);
       expect(isFilePathWithinDirectory(pickerPath, directPath), isTrue);
     });
+    group('cleanup hardening', () {
+      late Directory tempBase;
+      late Directory pickerDir;
+
+      setUp(() {
+        tempBase = Directory.systemTemp.createTempSync('hanassik_cleanup_');
+        pickerDir = Directory('${tempBase.path}/file_picker')..createSync();
+      });
+
+      tearDown(() {
+        if (tempBase.existsSync()) {
+          tempBase.deleteSync(recursive: true);
+        }
+      });
+
+      test('clears deeply nested picker cache beyond sixteen levels', () {
+        var current = pickerDir;
+        for (var depth = 0; depth < 24; depth++) {
+          current = Directory('${current.path}/d$depth')..createSync();
+        }
+        final deepFile = File('${current.path}/deep.dat')
+          ..writeAsStringSync('deep');
+
+        final deleted = clearTemporaryDirectoryWithinRoot(pickerDir.path);
+
+        expect(deleted, 25);
+        expect(deepFile.existsSync(), isFalse);
+        expect(pickerDir.existsSync(), isTrue);
+        expect(pickerDir.listSync(), isEmpty);
+      });
+
+      test('clears POSIX filenames containing literal backslashes', () {
+        if (Platform.isWindows) {
+          markTestSkipped(
+              'Windows filenames cannot contain a literal backslash.');
+          return;
+        }
+        final weirdFile = File('${pickerDir.path}/a\\b.txt')
+          ..writeAsStringSync('weird');
+        final nestedDir = Directory('${pickerDir.path}/nested')..createSync();
+        final nestedWeird = File('${nestedDir.path}/c\\d.txt')
+          ..writeAsStringSync('nested');
+
+        expect(
+          deleteTemporaryFileWithinRoot(
+            pickerDir.path,
+            weirdFile.path,
+            pruneEmptyParentWithinRoot: pickerDir.path,
+          ),
+          isTrue,
+        );
+        expect(weirdFile.existsSync(), isFalse);
+
+        final deleted = clearTemporaryDirectoryWithinRoot(pickerDir.path);
+        expect(deleted, greaterThanOrEqualTo(2));
+        expect(nestedWeird.existsSync(), isFalse);
+        expect(nestedDir.existsSync(), isFalse);
+      });
+
+      test('prunes multiple empty parent directories up to the prune root', () {
+        final nested = Directory('${pickerDir.path}/a/b/c')
+          ..createSync(recursive: true);
+        final nestedFile = File('${nested.path}/temp.bin')
+          ..writeAsStringSync('temp');
+
+        expect(
+          deleteTemporaryFileWithinRoot(
+            pickerDir.path,
+            nestedFile.path,
+            pruneEmptyParentWithinRoot: pickerDir.path,
+          ),
+          isTrue,
+        );
+        expect(nestedFile.existsSync(), isFalse);
+        expect(Directory('${pickerDir.path}/a').existsSync(), isFalse);
+        expect(pickerDir.existsSync(), isTrue);
+      });
+
+      test('rejects filesystem and drive roots for delete and prune boundaries',
+          () {
+        final directFile = File('${pickerDir.path}/victim.txt')
+          ..writeAsStringSync('victim');
+        expect(deleteTemporaryFileWithinRoot('/', directFile.path), isFalse);
+        expect(deleteTemporaryFileWithinRoot('C:/', directFile.path), isFalse);
+        expect(directFile.existsSync(), isTrue);
+
+        final nested = Directory('${pickerDir.path}/prune/a')
+          ..createSync(recursive: true);
+        final nestedFile = File('${nested.path}/keep-parent.txt')
+          ..writeAsStringSync('temp');
+        expect(
+          deleteTemporaryFileWithinRoot(
+            pickerDir.path,
+            nestedFile.path,
+            pruneEmptyParentWithinRoot: '/',
+          ),
+          isTrue,
+        );
+        expect(nestedFile.existsSync(), isFalse);
+        expect(nested.existsSync(), isTrue);
+      });
+
+      test('fails closed when entityTypeSync throws FileSystemException', () {
+        final targetFile = File('${pickerDir.path}/unreadable.txt')
+          ..writeAsStringSync('data');
+        fsOpsOverride = AttachmentFsOps(
+          entityTypeSync: (path, {required bool followLinks}) {
+            throw const FileSystemException('EACCES');
+          },
+          resolveSymbolicLinksSync: (path, type) => path,
+          linkTargetSync: (path) =>
+              throw const FileSystemException('not a link'),
+        );
+        addTearDown(() => fsOpsOverride = null);
+
+        expect(fsResolveCanonicalFileSystemPath(targetFile.path), '');
+        expect(
+          isFilePathWithinDirectory(pickerDir.path, targetFile.path),
+          isFalse,
+        );
+        expect(
+          deleteTemporaryFileWithinRoot(pickerDir.path, targetFile.path),
+          isFalse,
+        );
+        expect(clearTemporaryDirectoryWithinRoot(pickerDir.path), 0);
+        expect(targetFile.existsSync(), isTrue);
+      });
+    });
   });
 }
 

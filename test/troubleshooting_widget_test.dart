@@ -603,10 +603,12 @@ void main() {
     final firstRun = tester.widget<RunCard>(find.byType(RunCard).first).run;
     final firstSection = find.byKey(ValueKey('troubleshooting_${firstRun.id}'));
     final draftField = find.byKey(const ValueKey('troubleshooting_text'));
-    final runsScrollable = find.descendant(
-      of: find.byKey(const PageStorageKey('runs_view')),
-      matching: find.byType(Scrollable),
-    );
+    final runsScrollable = find
+        .descendant(
+          of: find.byKey(const PageStorageKey('runs_view')),
+          matching: find.byType(Scrollable),
+        )
+        .first;
 
     final addButton = find.descendant(
       of: firstSection,
@@ -622,12 +624,12 @@ void main() {
       matching: draftField,
     );
     await tester.ensureVisible(firstDraftField);
+    await tester.pumpAndSettle();
     await tester.enterText(firstDraftField, '스크롤 중 유지되는 초안');
     await tester.pumpAndSettle();
 
     // Scroll far down past ListView's 250px cacheExtent to the bottom run.
-    final position =
-        tester.state<ScrollableState>(runsScrollable.first).position;
+    final position = tester.state<ScrollableState>(runsScrollable).position;
     position.jumpTo(position.maxScrollExtent);
     await tester.pumpAndSettle();
     expect(position.pixels, greaterThan(250));
