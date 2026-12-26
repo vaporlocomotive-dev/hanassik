@@ -1586,12 +1586,9 @@ void main() {
 
     await tester.enterText(
         find.byKey(const Key('template_title_field')), '월말 정산');
-    await tester.enterText(
-        find.byKey(const Key('template_step_field_0')), '자료 수집');
-    await tester.enterText(
-        find.byKey(const Key('template_step_field_1')), '금액 대조');
-    await tester.enterText(
-        find.byKey(const Key('template_step_field_2')), '보고서 공유');
+    await tester.enterText(_stepField(0), '자료 수집');
+    await tester.enterText(_stepField(1), '금액 대조');
+    await tester.enterText(_stepField(2), '보고서 공유');
 
     await tester.tap(find.text('저장'));
     await tester.pumpAndSettle();
@@ -1619,7 +1616,7 @@ void main() {
       '\u202E\x00',
     );
     await tester.enterText(
-      find.byKey(const Key('template_step_field_0')),
+      _stepField(0),
       '\u202E',
     );
     await _tapVisible(tester, find.byKey(const Key('save_template_button')));
@@ -1668,15 +1665,15 @@ void main() {
       '순서 변경 템플릿',
     );
     await tester.enterText(
-      find.byKey(const Key('template_step_field_0')),
+      _stepField(0),
       '첫 번째',
     );
     await tester.enterText(
-      find.byKey(const Key('template_step_field_1')),
+      _stepField(1),
       '두 번째',
     );
     await tester.enterText(
-      find.byKey(const Key('template_step_field_2')),
+      _stepField(2),
       '세 번째',
     );
 
@@ -1728,15 +1725,15 @@ void main() {
       '저장 잠금 템플릿',
     );
     await tester.enterText(
-      find.byKey(const Key('template_step_field_0')),
+      _stepField(0),
       '첫 번째',
     );
     await tester.enterText(
-      find.byKey(const Key('template_step_field_1')),
+      _stepField(1),
       '두 번째',
     );
     await tester.enterText(
-      find.byKey(const Key('template_step_field_2')),
+      _stepField(2),
       '세 번째',
     );
 
@@ -1826,8 +1823,7 @@ void main() {
 
     await tester.enterText(
         find.byKey(const Key('template_title_field')), '첫 칸 비움');
-    await tester.enterText(
-        find.byKey(const Key('template_step_field_1')), '두 번째 항목');
+    await tester.enterText(_stepField(1), '두 번째 항목');
 
     await tester.tap(find.text('저장'));
     await tester.pumpAndSettle();
@@ -1849,7 +1845,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.byKey(const Key('template_step_field_2')),
+      _stepField(2),
       findsOneWidget,
     );
 
@@ -1859,14 +1855,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.byKey(const Key('template_step_field_0')),
+      _stepField(0),
       findsOneWidget,
     );
     expect(
-      find.byKey(const Key('template_step_field_1')),
+      _stepField(1),
       findsOneWidget,
     );
-    expect(find.byKey(const Key('template_step_field_2')), findsNothing);
+    expect(_stepField(2), findsNothing);
   });
 
   testWidgets('edits an existing template', (tester) async {
@@ -1886,7 +1882,7 @@ void main() {
       '수정된 온보딩',
     );
     await tester.enterText(
-      find.byKey(const Key('template_step_field_0')),
+      _stepField(0),
       '수정된 첫 단계',
     );
     await tester.testTextInput.receiveAction(TextInputAction.done);
@@ -2043,7 +2039,7 @@ void main() {
     await tester.tap(find.byKey(const Key('create_template_button')));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('template_step_field_1')));
+    await tester.tap(_stepField(1));
     await tester.pump();
     tester.testTextInput.updateEditingValue(
       const TextEditingValue(
@@ -2059,7 +2055,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
 
-    await tester.tap(find.byKey(const Key('template_step_field_1')));
+    await tester.tap(_stepField(1));
     await tester.pump();
     await tester.tap(find.byKey(const Key('remove_template_step_1')));
     tester.testTextInput.updateEditingValue(
@@ -2071,7 +2067,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
-    expect(find.byKey(const Key('template_step_field_1')), findsNothing);
+    expect(_stepField(1), findsNothing);
   });
 
   testWidgets(
@@ -2103,7 +2099,7 @@ void main() {
 
     await tester.drag(listFinder, const Offset(0, -500));
     await tester.pump();
-    final step15 = find.byKey(const Key('template_step_field_14'));
+    final step15 = _stepField(14);
     await tester.ensureVisible(step15);
     await tester.enterText(step15, '마지막 단계');
     await tester.drag(listFinder, const Offset(0, -500));
@@ -2155,7 +2151,7 @@ void main() {
       '지연 저장 템플릿',
     );
     await tester.enterText(
-      find.byKey(const Key('template_step_field_0')),
+      _stepField(0),
       '단계 1',
     );
 
@@ -2803,7 +2799,7 @@ void main() {
       overTitle,
     );
     await tester.enterText(
-      find.byKey(const ValueKey('template_step_field_0')),
+      _stepField(0),
       '단계 1',
     );
     await tester.pumpAndSettle();
@@ -3039,7 +3035,7 @@ void main() {
       '지연 저장 템플릿',
     );
     await tester.enterText(
-      find.byKey(const ValueKey('template_step_field_0')),
+      _stepField(0),
       '단계 1',
     );
     await tester.pumpAndSettle();
@@ -3068,7 +3064,7 @@ void main() {
         tester
             .widget<CupertinoTextField>(
               find.descendant(
-                of: find.byKey(ValueKey('template_step_field_$i')),
+                of: _stepField(i),
                 matching: find.byType(CupertinoTextField),
               ),
             )
@@ -3138,7 +3134,7 @@ void main() {
         '스피너 템플릿',
       );
       await tester.enterText(
-        find.byKey(const ValueKey('template_step_field_0')),
+        _stepField(0),
         '단계 1',
       );
       await tester.pumpAndSettle();
@@ -3885,6 +3881,94 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('다시 시도'), findsNothing);
   });
+
+  testWidgets(
+      'AddTemplateSheet preserves shifted step text and disables cancel while saving',
+      (tester) async {
+    final prefs = _ControlledSharedPreferences();
+    final store = HanassikStore(prefs);
+    addTearDown(store.dispose);
+
+    await tester.pumpWidget(wrapHome(store));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('create_template_button')));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const Key('template_title_field')),
+      '저장 잠금 템플릿',
+    );
+    await tester.enterText(_stepField(0), '첫 번째');
+    await tester.enterText(_stepField(1), '두 번째');
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('remove_template_step_0')));
+    await tester.pumpAndSettle();
+
+    final shiftedField = tester.state<FormFieldState<String>>(_stepField(0));
+    expect(shiftedField.value, '두 번째');
+
+    final writeCompleter = Completer<bool>();
+    prefs.writeCompleter = writeCompleter;
+    await _tapVisibleNoSettle(
+      tester,
+      find.byKey(const Key('save_template_button')),
+    );
+
+    final cancelButton = tester.widget<CupertinoButton>(
+      find.widgetWithText(CupertinoButton, '취소'),
+    );
+    expect(cancelButton.onPressed, isNull);
+
+    writeCompleter.complete(true);
+    await tester.pumpAndSettle();
+    expect(store.templates.single.title, '저장 잠금 템플릿');
+    expect(store.templates.single.steps, ['두 번째']);
+  });
+
+  testWidgets(
+      'deleting the last run resets stale search query and filter for subsequent runs',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = await HanassikStore.load();
+    addTearDown(store.dispose);
+    await store.startRun(
+      WorkTemplate(id: 't-vpn', title: 'VPN 장애', steps: ['확인']),
+    );
+    await store.setRunWaiting(store.runs.single.id, true);
+
+    await tester.pumpWidget(wrapHome(store));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byKey(const Key('run_search_field')), 'VPN');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('대기'));
+    await tester.pumpAndSettle();
+
+    await _tapVisible(tester, find.bySemanticsLabel('업무 작업'));
+    await _tapVisible(tester, find.text('업무 삭제'));
+    await _tapVisible(tester, find.text('삭제'));
+    expect(find.text('진행 중인 업무가 없습니다'), findsOneWidget);
+
+    await store.startRun(
+      WorkTemplate(id: 't-mail', title: '메일 계정 설정', steps: ['확인']),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('메일 계정 설정'), findsOneWidget);
+    expect(find.text('검색 결과가 없습니다'), findsNothing);
+  });
+}
+
+Finder _stepField(int index) {
+  return find.ancestor(
+    of: find.descendant(
+      of: find.byType(AddTemplateSheet),
+      matching: find.text('${index + 1}.'),
+    ),
+    matching: find.byType(CupertinoTextFormFieldRow),
+  );
 }
 
 Future<void> _enterRunField(

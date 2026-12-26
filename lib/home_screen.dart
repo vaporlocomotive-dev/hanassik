@@ -107,32 +107,44 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final overlayStyle = CupertinoTheme.brightnessOf(context) == Brightness.dark
+        ? SystemUiOverlayStyle.light
+        : SystemUiOverlayStyle.dark;
     return FutureBuilder<HanassikStore>(
       future: _storeFuture,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
-          return CupertinoPageScaffold(
-            child: Center(
-              child: Semantics(
-                label: '데이터 불러오는 중',
-                child: const CupertinoActivityIndicator(radius: 14),
+          return AnnotatedRegion<SystemUiOverlayStyle>(
+            value: overlayStyle,
+            child: CupertinoPageScaffold(
+              child: Center(
+                child: Semantics(
+                  label: '데이터 불러오는 중',
+                  child: const CupertinoActivityIndicator(radius: 14),
+                ),
               ),
             ),
           );
         }
 
         if (snapshot.hasError) {
-          return CupertinoPageScaffold(
-            child: SafeArea(child: LoadErrorState(onRetry: _reloadStore)),
+          return AnnotatedRegion<SystemUiOverlayStyle>(
+            value: overlayStyle,
+            child: CupertinoPageScaffold(
+              child: SafeArea(child: LoadErrorState(onRetry: _reloadStore)),
+            ),
           );
         }
 
         if (!snapshot.hasData) {
-          return CupertinoPageScaffold(
-            child: Center(
-              child: Semantics(
-                label: '데이터 불러오는 중',
-                child: const CupertinoActivityIndicator(radius: 14),
+          return AnnotatedRegion<SystemUiOverlayStyle>(
+            value: overlayStyle,
+            child: CupertinoPageScaffold(
+              child: Center(
+                child: Semantics(
+                  label: '데이터 불러오는 중',
+                  child: const CupertinoActivityIndicator(radius: 14),
+                ),
               ),
             ),
           );
@@ -890,6 +902,16 @@ class _RunsViewState extends State<RunsView>
     if (_resultsScroll.hasClients) _resultsScroll.jumpTo(0);
   }
 
+  void _resetSearchAndFilter() {
+    if (_searchController.text.isEmpty && _filter == _RunFilter.all) {
+      return;
+    }
+    setState(() {
+      _searchController.clear();
+      _filter = _RunFilter.all;
+    });
+  }
+
   bool _matches(WorkRun run, String query) {
     if (query.isEmpty) return true;
     final person = store.staffById(run.staffId);
@@ -942,6 +964,9 @@ class _RunsViewState extends State<RunsView>
       try {
         final deleted = await store.deleteRun(run.id);
         if (deleted && mounted) {
+          if (store.runs.isEmpty) {
+            _resetSearchAndFilter();
+          }
           _showNotice(context, '"${run.title}" 업무를 삭제했습니다.');
         }
       } on Object {
@@ -1018,6 +1043,9 @@ class _RunsViewState extends State<RunsView>
         final deletedCount = await store.deleteCompletedRuns();
         if (!mounted || deletedCount == 0) {
           return;
+        }
+        if (store.runs.isEmpty) {
+          _resetSearchAndFilter();
         }
 
         _showNotice(context, '완료된 업무 $deletedCount개를 삭제했습니다.');
@@ -2497,6 +2525,7 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
   String? _staffId;
   String? _assetId;
   bool _isSaving = false;
+  bool _didSave = false;
 
   @override
   void initState() {
@@ -2532,174 +2561,177 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
       for (final asset in widget.store.assets)
         asset.id: '${asset.name} · ${asset.tag}',
     };
-    return Padding(
-      padding: EdgeInsets.only(
-        bottom: MediaQuery.viewInsetsOf(context).bottom,
-      ),
-      child: Form(
-        key: _formKey,
-        child: ListView(
-          controller: _scrollController,
-          shrinkWrap: true,
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-          children: [
-            _SheetHeader(title: widget.title),
-            const SizedBox(height: 12),
-            CupertinoFormSection.insetGrouped(
-              margin: EdgeInsets.zero,
-              backgroundColor: const Color(0x00000000),
-              children: [
-                CupertinoTextFormFieldRow(
-                  key: const Key('run_title_field'),
-                  prefix: _formPrefixLabel('업무 제목'),
-                  controller: _titleController,
-                  enabled: !_isSaving,
-                  placeholder: '제목 입력',
-                  maxLength: HanassikStore.maxTitleLength,
-                  textInputAction: TextInputAction.next,
-                  validator: (value) {
-                    final text = HanassikStore.trySanitizeText(
-                      value ?? '',
-                      maxLength: HanassikStore.maxTitleLength,
-                    );
-                    if (text == null) {
-                      return '업무 제목은 ${HanassikStore.maxTitleLength}자까지 입력할 수 있습니다.';
-                    }
-                    if (text.isEmpty) {
-                      return '업무 제목을 입력하세요.';
-                    }
-                    return null;
-                  },
-                ),
-                _metadataField('run_ticket_field', '티켓 번호', _ticketController,
-                    HanassikStore.maxTicketIdLength),
-                _metadataField('run_requester_field', '요청자',
-                    _requesterController, HanassikStore.maxRequesterLength),
-                _metadataField('run_asset_field', '장비', _assetController,
-                    HanassikStore.maxAssetLength),
-                if (staffChoices.isNotEmpty)
-                  _linkField('직원 연결', _staffId, staffChoices, (id) {
-                    _staffId = id;
-                    final person =
-                        id == null ? null : widget.store.staffById(id);
-                    if (person != null) {
-                      _requesterController.text = person.name;
-                    }
-                  }),
-                if (assetChoices.isNotEmpty)
-                  _linkField('자산 연결', _assetId, assetChoices, (id) {
-                    _assetId = id;
-                    final equipment =
-                        id == null ? null : widget.store.assetById(id);
-                    if (equipment != null) {
-                      _assetController.text = equipment.tag;
-                    }
-                  }),
-                CupertinoFormRow(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('우선순위'),
-                      const SizedBox(height: 8),
-                      SizedBox(
-                        width: double.infinity,
-                        child: CupertinoSlidingSegmentedControl<RunPriority>(
-                          key: const Key('run_priority_control'),
-                          groupValue: _priority,
-                          children: {
-                            for (final priority in RunPriority.values)
-                              priority: ConstrainedBox(
-                                constraints:
-                                    const BoxConstraints(minHeight: 48),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 4,
-                                    vertical: 6,
-                                  ),
-                                  child: Center(
-                                    child: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        priority.label,
-                                        maxLines: 1,
-                                        softWrap: false,
-                                        textAlign: TextAlign.center,
+    return PopScope(
+      canPop: !_isSaving,
+      child: Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: Form(
+          key: _formKey,
+          child: ListView(
+            controller: _scrollController,
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+            children: [
+              _SheetHeader(title: widget.title, canDismiss: !_isSaving),
+              const SizedBox(height: 12),
+              CupertinoFormSection.insetGrouped(
+                margin: EdgeInsets.zero,
+                backgroundColor: const Color(0x00000000),
+                children: [
+                  CupertinoTextFormFieldRow(
+                    key: const Key('run_title_field'),
+                    prefix: _formPrefixLabel('업무 제목'),
+                    controller: _titleController,
+                    enabled: !_isSaving,
+                    placeholder: '제목 입력',
+                    maxLength: HanassikStore.maxTitleLength,
+                    textInputAction: TextInputAction.next,
+                    validator: (value) {
+                      final text = HanassikStore.trySanitizeText(
+                        value ?? '',
+                        maxLength: HanassikStore.maxTitleLength,
+                      );
+                      if (text == null) {
+                        return '업무 제목은 ${HanassikStore.maxTitleLength}자까지 입력할 수 있습니다.';
+                      }
+                      if (text.isEmpty) {
+                        return '업무 제목을 입력하세요.';
+                      }
+                      return null;
+                    },
+                  ),
+                  _metadataField('run_ticket_field', '티켓 번호', _ticketController,
+                      HanassikStore.maxTicketIdLength),
+                  _metadataField('run_requester_field', '요청자',
+                      _requesterController, HanassikStore.maxRequesterLength),
+                  _metadataField('run_asset_field', '장비', _assetController,
+                      HanassikStore.maxAssetLength),
+                  if (staffChoices.isNotEmpty)
+                    _linkField('직원 연결', _staffId, staffChoices, (id) {
+                      _staffId = id;
+                      final person =
+                          id == null ? null : widget.store.staffById(id);
+                      if (person != null) {
+                        _requesterController.text = person.name;
+                      }
+                    }),
+                  if (assetChoices.isNotEmpty)
+                    _linkField('자산 연결', _assetId, assetChoices, (id) {
+                      _assetId = id;
+                      final equipment =
+                          id == null ? null : widget.store.assetById(id);
+                      if (equipment != null) {
+                        _assetController.text = equipment.tag;
+                      }
+                    }),
+                  CupertinoFormRow(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('우선순위'),
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          width: double.infinity,
+                          child: CupertinoSlidingSegmentedControl<RunPriority>(
+                            key: const Key('run_priority_control'),
+                            groupValue: _priority,
+                            children: {
+                              for (final priority in RunPriority.values)
+                                priority: ConstrainedBox(
+                                  constraints:
+                                      const BoxConstraints(minHeight: 48),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 4,
+                                      vertical: 6,
+                                    ),
+                                    child: Center(
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text(
+                                          priority.label,
+                                          maxLines: 1,
+                                          softWrap: false,
+                                          textAlign: TextAlign.center,
+                                        ),
                                       ),
                                     ),
                                   ),
                                 ),
-                              ),
-                          },
-                          onValueChanged: (priority) {
-                            if (!_isSaving && priority != null) {
-                              setState(() => _priority = priority);
-                            }
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                CupertinoTextFormFieldRow(
-                  key: const Key('run_note_field'),
-                  prefix: _formPrefixLabel('메모'),
-                  controller: _noteController,
-                  enabled: !_isSaving,
-                  placeholder: '조치 내용, 대기 사유 또는 인수인계 메모',
-                  maxLength: HanassikStore.maxRunNoteLength,
-                  maxLines: 5,
-                  minLines: 3,
-                  textInputAction: TextInputAction.newline,
-                  validator: (value) {
-                    if (HanassikStore.trySanitizeText(
-                          value ?? '',
-                          maxLength: HanassikStore.maxRunNoteLength,
-                          allowNewlines: true,
-                        ) ==
-                        null) {
-                      return '메모는 ${HanassikStore.maxRunNoteLength}자까지 입력할 수 있습니다.';
-                    }
-                    return null;
-                  },
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            CupertinoButton.filled(
-              key: const Key('save_run_details_button'),
-              minimumSize: const Size.square(48),
-              onPressed: _isSaving ? null : _save,
-              child: _isSaving
-                  ? Semantics(
-                      label: widget.savingLabel,
-                      child: CupertinoActivityIndicator(
-                        color: CupertinoColors.label.resolveFrom(context),
-                      ),
-                    )
-                  : Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(widget.actionIcon, size: 18),
-                        const SizedBox(width: 7),
-                        Flexible(
-                          child: Text(
-                            widget.actionLabel,
-                            textAlign: TextAlign.center,
+                            },
+                            onValueChanged: (priority) {
+                              if (!_isSaving && priority != null) {
+                                setState(() => _priority = priority);
+                              }
+                            },
                           ),
                         ),
                       ],
                     ),
-            ),
-            if (_isSaving)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(
-                  widget.savingLabel,
-                  textAlign: TextAlign.center,
-                  style: _captionStyle(context),
-                ),
+                  ),
+                  CupertinoTextFormFieldRow(
+                    key: const Key('run_note_field'),
+                    prefix: _formPrefixLabel('메모'),
+                    controller: _noteController,
+                    enabled: !_isSaving,
+                    placeholder: '조치 내용, 대기 사유 또는 인수인계 메모',
+                    maxLength: HanassikStore.maxRunNoteLength,
+                    maxLines: 5,
+                    minLines: 3,
+                    textInputAction: TextInputAction.newline,
+                    validator: (value) {
+                      if (HanassikStore.trySanitizeText(
+                            value ?? '',
+                            maxLength: HanassikStore.maxRunNoteLength,
+                            allowNewlines: true,
+                          ) ==
+                          null) {
+                        return '메모는 ${HanassikStore.maxRunNoteLength}자까지 입력할 수 있습니다.';
+                      }
+                      return null;
+                    },
+                  ),
+                ],
               ),
-          ],
+              const SizedBox(height: 16),
+              CupertinoButton.filled(
+                key: const Key('save_run_details_button'),
+                minimumSize: const Size.square(48),
+                onPressed: _isSaving ? null : _save,
+                child: _isSaving
+                    ? Semantics(
+                        label: widget.savingLabel,
+                        child: CupertinoActivityIndicator(
+                          color: CupertinoColors.label.resolveFrom(context),
+                        ),
+                      )
+                    : Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(widget.actionIcon, size: 18),
+                          const SizedBox(width: 7),
+                          Flexible(
+                            child: Text(
+                              widget.actionLabel,
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
+              if (_isSaving)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    widget.savingLabel,
+                    textAlign: TextAlign.center,
+                    style: _captionStyle(context),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -2800,16 +2832,15 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
       assetId: _assetId,
       priority: _priority,
     );
-    var didPop = false;
     try {
       final saved = await widget.onSave(details);
       if (!mounted) {
         return;
       }
       if (saved) {
+        _didSave = true;
         final route = ModalRoute.of(context);
         if (route != null && route.isCurrent) {
-          didPop = true;
           Navigator.of(context).pop(details);
         }
       } else {
@@ -2824,7 +2855,7 @@ class _RunDetailsSheetState extends State<_RunDetailsSheet> {
         _showError(context, widget.errorMessage);
       }
     } finally {
-      if (mounted && !didPop) {
+      if (mounted && !_didSave) {
         setState(() => _isSaving = false);
       }
     }
@@ -2948,6 +2979,7 @@ class _AddTemplateSheetState extends State<AddTemplateSheet> {
   late final List<TextEditingController> _stepControllers;
   final List<TextEditingController> _pendingDisposeControllers = [];
   bool _isSaving = false;
+  bool _didSave = false;
   String? _stepsError;
 
   bool get _isEditing => widget.template != null;
@@ -2987,223 +3019,226 @@ class _AddTemplateSheetState extends State<AddTemplateSheet> {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: EdgeInsets.only(
-        bottom: MediaQuery.viewInsetsOf(context).bottom,
-      ),
-      child: Form(
-        key: _formKey,
-        child: CustomScrollView(
-          controller: _scrollController,
-          slivers: [
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-              sliver: SliverToBoxAdapter(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _SheetHeader(
-                      title: _isEditing ? '업무 템플릿 수정' : '업무 템플릿 만들기',
-                    ),
-                    const SizedBox(height: 12),
-                    CupertinoFormSection.insetGrouped(
-                      margin: EdgeInsets.zero,
-                      backgroundColor: const Color(0x00000000),
-                      children: [
-                        CupertinoTextFormFieldRow(
-                          key: const Key('template_title_field'),
-                          prefix: _formPrefixLabel('템플릿 이름', width: 94),
-                          controller: _titleController,
-                          enabled: !_isSaving,
-                          placeholder: '이름 입력',
-                          maxLength: HanassikStore.maxTitleLength,
-                          textInputAction: TextInputAction.next,
-                          validator: (value) {
-                            final text = HanassikStore.trySanitizeText(
-                              value ?? '',
-                              maxLength: HanassikStore.maxTitleLength,
-                            );
-                            if (text == null) {
-                              return '템플릿 이름은 ${HanassikStore.maxTitleLength}자까지 입력할 수 있습니다.';
-                            }
-                            if (text.isEmpty) {
-                              return '템플릿 이름을 입력하세요.';
-                            }
-                            return null;
-                          },
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 18),
-                    Text('체크 항목', style: _sectionTitleStyle(context)),
-                    const SizedBox(height: 8),
-                  ],
+    return PopScope(
+      canPop: !_isSaving,
+      child: Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: Form(
+          key: _formKey,
+          child: CustomScrollView(
+            controller: _scrollController,
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                sliver: SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _SheetHeader(
+                        title: _isEditing ? '업무 템플릿 수정' : '업무 템플릿 만들기',
+                        canDismiss: !_isSaving,
+                      ),
+                      const SizedBox(height: 12),
+                      CupertinoFormSection.insetGrouped(
+                        margin: EdgeInsets.zero,
+                        backgroundColor: const Color(0x00000000),
+                        children: [
+                          CupertinoTextFormFieldRow(
+                            key: const Key('template_title_field'),
+                            prefix: _formPrefixLabel('템플릿 이름', width: 94),
+                            controller: _titleController,
+                            enabled: !_isSaving,
+                            placeholder: '이름 입력',
+                            maxLength: HanassikStore.maxTitleLength,
+                            textInputAction: TextInputAction.next,
+                            validator: (value) {
+                              final text = HanassikStore.trySanitizeText(
+                                value ?? '',
+                                maxLength: HanassikStore.maxTitleLength,
+                              );
+                              if (text == null) {
+                                return '템플릿 이름은 ${HanassikStore.maxTitleLength}자까지 입력할 수 있습니다.';
+                              }
+                              if (text.isEmpty) {
+                                return '템플릿 이름을 입력하세요.';
+                              }
+                              return null;
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 18),
+                      Text('체크 항목', style: _sectionTitleStyle(context)),
+                      const SizedBox(height: 8),
+                    ],
+                  ),
                 ),
               ),
-            ),
-            SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              sliver: SliverReorderableList(
-                itemCount: _stepControllers.length,
-                // Keep onReorder for Flutter 3.41 compatibility while CI runs 3.50.
-                // ignore: deprecated_member_use
-                onReorder: (oldIndex, newIndex) {
-                  if (_isSaving) {
-                    return;
-                  }
-                  setState(() {
-                    if (oldIndex < newIndex) {
-                      newIndex -= 1;
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                sliver: SliverReorderableList(
+                  itemCount: _stepControllers.length,
+                  // Keep onReorder for Flutter 3.41 compatibility while CI runs 3.50.
+                  // ignore: deprecated_member_use
+                  onReorder: (oldIndex, newIndex) {
+                    if (_isSaving) {
+                      return;
                     }
-                    final item = _stepControllers.removeAt(oldIndex);
-                    _stepControllers.insert(newIndex, item);
-                  });
-                },
-                proxyDecorator: (child, index, animation) => AnimatedBuilder(
-                  animation: animation,
-                  builder: (context, child) => Transform.scale(
-                    scale: 1.0 + 0.02 * animation.value,
+                    setState(() {
+                      if (oldIndex < newIndex) {
+                        newIndex -= 1;
+                      }
+                      final item = _stepControllers.removeAt(oldIndex);
+                      _stepControllers.insert(newIndex, item);
+                    });
+                  },
+                  proxyDecorator: (child, index, animation) => AnimatedBuilder(
+                    animation: animation,
+                    builder: (context, child) => Transform.scale(
+                      scale: 1.0 + 0.02 * animation.value,
+                      child: child,
+                    ),
                     child: child,
                   ),
-                  child: child,
-                ),
-                itemBuilder: (context, index) {
-                  final controller = _stepControllers[index];
-                  return Padding(
-                    key: ObjectKey(controller),
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: _CupertinoCard(
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          ReorderableDragStartListener(
-                            index: index,
-                            enabled: !_isSaving,
-                            child: Semantics(
-                              label: '체크 항목 ${index + 1} 순서 이동',
-                              child: const SizedBox(
-                                width: 48,
-                                height: 48,
-                                child: Center(
-                                  child: Icon(
-                                    CupertinoIcons.bars,
-                                    color: CupertinoColors.systemGrey,
-                                    size: 20,
+                  itemBuilder: (context, index) {
+                    final controller = _stepControllers[index];
+                    return Padding(
+                      key: ObjectKey(controller),
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: _CupertinoCard(
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            ReorderableDragStartListener(
+                              index: index,
+                              enabled: !_isSaving,
+                              child: Semantics(
+                                label: '체크 항목 ${index + 1} 순서 이동',
+                                child: const SizedBox(
+                                  width: 48,
+                                  height: 48,
+                                  child: Center(
+                                    child: Icon(
+                                      CupertinoIcons.bars,
+                                      color: CupertinoColors.systemGrey,
+                                      size: 20,
+                                    ),
                                   ),
                                 ),
                               ),
                             ),
-                          ),
-                          Expanded(
-                            child: CupertinoTextFormFieldRow(
-                              key: ValueKey('template_step_field_$index'),
-                              prefix: Text('${index + 1}.'),
-                              controller: controller,
-                              enabled: !_isSaving,
-                              placeholder: '체크 항목 ${index + 1}',
-                              maxLength: HanassikStore.maxStepLength,
-                              onChanged: (_) => _clearStepsErrorIfNeeded(),
-                              textInputAction:
-                                  index == _stepControllers.length - 1
-                                      ? TextInputAction.done
-                                      : TextInputAction.next,
-                              validator: (value) {
-                                final text = HanassikStore.trySanitizeText(
-                                  value ?? '',
-                                  maxLength: HanassikStore.maxStepLength,
-                                );
-                                if (text == null) {
-                                  return '체크 항목은 ${HanassikStore.maxStepLength}자까지 입력할 수 있습니다.';
-                                }
-                                return null;
-                              },
+                            Expanded(
+                              child: CupertinoTextFormFieldRow(
+                                prefix: Text('${index + 1}.'),
+                                controller: controller,
+                                enabled: !_isSaving,
+                                placeholder: '체크 항목 ${index + 1}',
+                                maxLength: HanassikStore.maxStepLength,
+                                onChanged: (_) => _clearStepsErrorIfNeeded(),
+                                textInputAction:
+                                    index == _stepControllers.length - 1
+                                        ? TextInputAction.done
+                                        : TextInputAction.next,
+                                validator: (value) {
+                                  final text = HanassikStore.trySanitizeText(
+                                    value ?? '',
+                                    maxLength: HanassikStore.maxStepLength,
+                                  );
+                                  if (text == null) {
+                                    return '체크 항목은 ${HanassikStore.maxStepLength}자까지 입력할 수 있습니다.';
+                                  }
+                                  return null;
+                                },
+                              ),
                             ),
-                          ),
-                          if (_stepControllers.length > 1)
-                            _CupertinoIconAction(
-                              key: ValueKey('remove_template_step_$index'),
-                              label: '항목 삭제',
-                              icon: CupertinoIcons.minus_circle,
-                              iconColor: CupertinoColors.systemRed,
-                              onPressed:
-                                  _isSaving || _stepControllers.length <= 1
-                                      ? null
-                                      : () => _removeStep(index),
-                            ),
-                          const SizedBox(width: 4),
-                        ],
+                            if (_stepControllers.length > 1)
+                              _CupertinoIconAction(
+                                key: ValueKey('remove_template_step_$index'),
+                                label: '항목 삭제',
+                                icon: CupertinoIcons.minus_circle,
+                                iconColor: CupertinoColors.systemRed,
+                                onPressed:
+                                    _isSaving || _stepControllers.length <= 1
+                                        ? null
+                                        : () => _removeStep(index),
+                              ),
+                            const SizedBox(width: 4),
+                          ],
+                        ),
                       ),
-                    ),
-                  );
-                },
+                    );
+                  },
+                ),
               ),
-            ),
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
-              sliver: SliverToBoxAdapter(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (_stepsError != null)
-                      Semantics(
-                        liveRegion: true,
-                        child: Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Text(
-                            _stepsError!,
-                            style: _bodyStyle(context).copyWith(
-                              color: _resolved(
-                                const CupertinoDynamicColor.withBrightness(
-                                  color: Color(0xFFC62828),
-                                  darkColor: Color(0xFFFF453A),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                sliver: SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (_stepsError != null)
+                        Semantics(
+                          liveRegion: true,
+                          child: Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Text(
+                              _stepsError!,
+                              style: _bodyStyle(context).copyWith(
+                                color: _resolved(
+                                  const CupertinoDynamicColor.withBrightness(
+                                    color: Color(0xFFC62828),
+                                    darkColor: Color(0xFFFF453A),
+                                  ),
+                                  context,
                                 ),
-                                context,
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    CupertinoButton(
-                      key: const Key('add_template_step_button'),
-                      padding: const EdgeInsets.symmetric(vertical: 10),
-                      minimumSize: const Size.square(48),
-                      onPressed: _isSaving ||
-                              _stepControllers.length >=
-                                  HanassikStore.maxStepsPerTemplate
-                          ? null
-                          : _addStep,
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(CupertinoIcons.add_circled, size: 19),
-                          SizedBox(width: 6),
-                          Text('항목 추가'),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    SizedBox(
-                      width: double.infinity,
-                      child: CupertinoButton.filled(
-                        key: const Key('save_template_button'),
+                      CupertinoButton(
+                        key: const Key('add_template_step_button'),
+                        padding: const EdgeInsets.symmetric(vertical: 10),
                         minimumSize: const Size.square(48),
-                        onPressed: _isSaving ? null : _save,
-                        child: _isSaving
-                            ? Semantics(
-                                label: _isEditing ? '수정 중' : '저장 중',
-                                child: CupertinoActivityIndicator(
-                                  color: CupertinoColors.label
-                                      .resolveFrom(context),
-                                ),
-                              )
-                            : Text(_saveButtonLabel),
+                        onPressed: _isSaving ||
+                                _stepControllers.length >=
+                                    HanassikStore.maxStepsPerTemplate
+                            ? null
+                            : _addStep,
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(CupertinoIcons.add_circled, size: 19),
+                            SizedBox(width: 6),
+                            Text('항목 추가'),
+                          ],
+                        ),
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        child: CupertinoButton.filled(
+                          key: const Key('save_template_button'),
+                          minimumSize: const Size.square(48),
+                          onPressed: _isSaving ? null : _save,
+                          child: _isSaving
+                              ? Semantics(
+                                  label: _isEditing ? '수정 중' : '저장 중',
+                                  child: CupertinoActivityIndicator(
+                                    color: CupertinoColors.label
+                                        .resolveFrom(context),
+                                  ),
+                                )
+                              : Text(_saveButtonLabel),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -3270,7 +3305,6 @@ class _AddTemplateSheetState extends State<AddTemplateSheet> {
       _stepsError = null;
     });
 
-    var didPop = false;
     try {
       final saved = _isEditing
           ? await widget.store.updateTemplate(
@@ -3285,10 +3319,10 @@ class _AddTemplateSheetState extends State<AddTemplateSheet> {
         );
       }
 
+      _didSave = true;
       if (mounted) {
         final route = ModalRoute.of(context);
         if (route != null && route.isCurrent) {
-          didPop = true;
           Navigator.of(context).pop();
         }
       }
@@ -3299,7 +3333,7 @@ class _AddTemplateSheetState extends State<AddTemplateSheet> {
         _showError(context, '템플릿을 저장하지 못했습니다.');
       }
     } finally {
-      if (mounted && !didPop) {
+      if (mounted && !_didSave) {
         setState(() => _isSaving = false);
       }
     }
@@ -3573,9 +3607,13 @@ class _CupertinoDivider extends StatelessWidget {
 }
 
 class _SheetHeader extends StatelessWidget {
-  const _SheetHeader({required this.title});
+  const _SheetHeader({
+    required this.title,
+    this.canDismiss = true,
+  });
 
   final String title;
+  final bool canDismiss;
 
   @override
   Widget build(BuildContext context) {
@@ -3596,7 +3634,8 @@ class _SheetHeader extends StatelessWidget {
             CupertinoButton(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
               minimumSize: const Size.square(48),
-              onPressed: () => Navigator.of(context).maybePop(),
+              onPressed:
+                  canDismiss ? () => Navigator.of(context).maybePop() : null,
               child: const Text('취소'),
             ),
           ],
